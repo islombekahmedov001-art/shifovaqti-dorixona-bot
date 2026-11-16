@@ -1,0 +1,472 @@
+{
+  "ORD-78219": {
+    "order_id": "ORD-78219",
+    "customer_name": "Islombek",
+    "customer_phone": "+998 90 123 45 67",
+    "address": "Farg'ona shahri, Al-Farg'oniy ko'chasi, 45-uy",
+    "latitude": 40.3842,
+    "longitude": 71.7843,
+    "pharmacy_name": "Ibn Sino Dorixonasi (Farg'ona tumani)",
+    "items": [
+      {
+        "med_name": "Nolpaza (Pantoprazol)",
+        "dosage": "20mg",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Magne B6 Antistress",
+        "dosage": "Tab №60",
+        "quantity": 2,
+        "price": 55000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💳 Click",
+    "total_sum": 158000,
+    "total_formatted": "158 000",
+    "notes": "Iltimos tezroq yetkazing, 2-podyezd 4-etaj",
+    "status": "new"
+  },
+  "ORD-94102": {
+    "order_id": "ORD-94102",
+    "customer_name": "Nilufar Rahimova",
+    "customer_phone": "+998 93 456 78 90",
+    "address": "Farg'ona tumani, Vodil qishlog'i, Shifokorlar ko'chasi, 12-uy",
+    "latitude": 40.2312,
+    "longitude": 71.7214,
+    "pharmacy_name": "Ibn Sino Dorixonasi (Farg'ona tumani)",
+    "items": [
+      {
+        "med_name": "Essentiale Forte N",
+        "dosage": "300mg kapsula",
+        "quantity": 1,
+        "price": 64000
+      },
+      {
+        "med_name": "Paratsetamol",
+        "dosage": "500mg tabletka",
+        "quantity": 4,
+        "price": 4000
+      }
+    ],
+    "delivery_method": "🏪 Dorixonadan olib ketish",
+    "delivery_fee": "0",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 80000,
+    "total_formatted": "80 000",
+    "notes": "15 daqiqada o'zim kirib olib ketaman",
+    "status": "cancelled"
+  },
+  "ORD-47718": {
+    "order_id": "ORD-47718",
+    "customer_name": "Islombek",
+    "customer_phone": "+998 90 123 45 67",
+    "address": "Toshkent shahri, Amir Temur shoh ko'chasi, 14-uy, 28-xonadon",
+    "latitude": 41.311081,
+    "longitude": 69.279737,
+    "pharmacy_name": "Ibn Sino Dorixonasi (Farg'ona tumani)",
+    "items": [
+      {
+        "med_name": "Nolpaza (Pantoprazol)",
+        "dosage": "20mg",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Magne B6 Antistress",
+        "dosage": "Tab №60",
+        "quantity": 1,
+        "price": 55000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 103000,
+    "total_formatted": "103 000",
+    "created_at": "14.11.2026, 14:15",
+    "notes": "Eshik kodi: 1234, iltimos tezroq yetkazing",
+    "status": "cancelled"
+  },
+  "ORD-48458": {
+    "order_id": "ORD-48458",
+    "customer_name": "Inomjon",
+    "customer_phone": "+998 90 123 45 67",
+    "address": "Toshkent shahri, Amir Temur shoh ko'chasi, 14-uy, 28-xonadon",
+    "latitude": 41.311081,
+    "longitude": 69.279737,
+    "pharmacy_name": "Ibn Sino Dorixonasi (Farg'ona tumani)",
+    "items": [
+      {
+        "med_name": "Nolpaza (Pantoprazol)",
+        "dosage": "20mg",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Magne B6 Antistress",
+        "dosage": "Tab №60",
+        "quantity": 1,
+        "price": 55000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 103000,
+    "total_formatted": "103 000",
+    "created_at": "14.11.2026, 14:27",
+    "notes": "Eshik kodi: 1234, iltimos tezroq yetkazing",
+    "status": "cancelled"
+  },
+  "ORD-49307": {
+    "order_id": "ORD-49307",
+    "customer_name": "Inomjon",
+    "customer_phone": "+998 90 123 45 67",
+    "address": "Toshkent shahri, Amir Temur shoh ko'chasi, 14-uy, 28-xonadon",
+    "latitude": 41.311081,
+    "longitude": 69.279737,
+    "pharmacy_name": "Ibn Sino Dorixonasi (Farg'ona tumani)",
+    "items": [
+      {
+        "med_name": "Nolpaza (Pantoprazol)",
+        "dosage": "20mg",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Magne B6 Antistress",
+        "dosage": "Tab №60",
+        "quantity": 1,
+        "price": 55000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 103000,
+    "total_formatted": "103 000",
+    "created_at": "14.11.2026, 14:41",
+    "notes": "Eshik kodi: 1234, iltimos tezroq yetkazing",
+    "status": "cancelled"
+  },
+  "ORD-FERG-8801": {
+    "order_id": "ORD-FERG-8801",
+    "customer_name": "Islombek (Fargona)",
+    "customer_phone": "+998 90 123 45 67",
+    "region": "Fargona viloyati",
+    "city": "Fargona shahri",
+    "address": "Fargona sh., Al-Fargoniy kocha 12-uy",
+    "pharmacy_name": "Ibn Sino Dorixonasi (Fargona shahri)",
+    "latitude": 40.3864,
+    "longitude": 71.7864,
+    "delivery_method": "Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "Naqd pul",
+    "total_sum": 98000,
+    "total_formatted": "98 000",
+    "notes": "Eshik kodi: 7788, Fargona markaziy filiali",
+    "items": [
+      {
+        "med_name": "Nolpaza 20mg",
+        "dosage": "Tab #28",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Essentiale Forte N",
+        "dosage": "Kapsula #30",
+        "quantity": 1,
+        "price": 65000
+      }
+    ],
+    "status": "cancelled"
+  },
+  "ORD-FERG-9902": {
+    "order_id": "ORD-FERG-9902",
+    "customer_name": "Islombek (Fargona)",
+    "customer_phone": "+998 90 123 45 67",
+    "region": "Fargona viloyati",
+    "city": "Fargona shahri",
+    "address": "Fargona shahri, Mustaqillik kocha 15-uy",
+    "pharmacy_name": "Ibn Sino Dorixonasi (Fargona shahri)",
+    "latitude": 40.3864,
+    "longitude": 71.7864,
+    "delivery_method": "Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "Naqd pul",
+    "total_sum": 103000,
+    "total_formatted": "103 000",
+    "notes": "Eshik kodi: 1234",
+    "items": [
+      {
+        "med_name": "Nolpaza 20mg",
+        "dosage": "Tab #28",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Magne B6 Antistress",
+        "dosage": "Tab #60",
+        "quantity": 1,
+        "price": 55000
+      }
+    ]
+  },
+  "ORD-TEST-001": {
+    "order_id": "ORD-TEST-001",
+    "customer_name": "Kamoliddin Ahmedov",
+    "customer_phone": "+998 90 123 45 67",
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Al-Farg'oniy shoh ko'chasi",
+    "latitude": 40.3864,
+    "longitude": 71.7864,
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Nolpaza (Pantoprazol)",
+        "dosage": "20mg",
+        "quantity": 1,
+        "price": 33000
+      },
+      {
+        "med_name": "Kardio Aspirin",
+        "dosage": "100mg",
+        "quantity": 2,
+        "price": 12000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "delivery_fee": "15 000 so'm",
+    "payment_method": "💳 Click / Payme",
+    "total_sum": 57000,
+    "total_formatted": "57 000 so'm",
+    "notes": "Test buyurtma muvaffaqiyatli yuborildi"
+  },
+  "ORD-LIVE-001": {
+    "order_id": "ORD-LIVE-001",
+    "customer_name": "Kamoliddin Ahmedov",
+    "customer_phone": "+998 90 123 45 67",
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Al-Farg'oniy shoh ko'chasi 45-uy",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Kalsiy D3 Nikomed",
+        "dosage": "Tab №60",
+        "quantity": 1,
+        "price": 48000
+      },
+      {
+        "med_name": "Kanefron N",
+        "dosage": "Draje №60",
+        "quantity": 1,
+        "price": 95000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer (20-30 daqiqa)",
+    "delivery_fee": "15 000 so'm",
+    "payment_method": "💳 Payme / Click",
+    "total_sum": 158000,
+    "total_formatted": "158 000 so'm",
+    "notes": "Ilovadan qilingan sinov xaridi",
+    "status": "preparing"
+  },
+  "ORD-LIVE-777": {
+    "order_id": "ORD-LIVE-777",
+    "customer_name": "Kamoliddin Ahmedov",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Al-Farg'oniy ko'chasi",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Kardiomagnil",
+        "dosage": "75mg",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Uzum Express Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 40000,
+    "total_formatted": "40 000 so'm",
+    "notes": "Ilovadan test buyurtma",
+    "status": "completed",
+    "estimated_arrival": "15:24 — 15:29",
+    "delivery_duration": "⚡ 15-20 daqiqa (Ekspress)"
+  },
+  "ORD-LIVE-888": {
+    "order_id": "ORD-LIVE-888",
+    "customer_name": "Kamoliddin Ahmedov",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Al-Farg'oniy ko'chasi, 24-uy",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Kardiomagnil",
+        "dosage": "75mg",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Uzum Express Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 40000,
+    "total_formatted": "40 000 so'm",
+    "notes": "Tezkor ilova buyurtmasi",
+    "status": "new"
+  },
+  "ORD-LIVE-999": {
+    "order_id": "ORD-LIVE-999",
+    "customer_name": "Kamoliddin Ahmedov",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Al-Farg'oniy ko'chasi, 24-uy",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Kardiomagnil",
+        "dosage": "75mg",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Uzum Express Tezkor Kuryer",
+    "delivery_fee": "15 000",
+    "payment_method": "💵 Naqd pul",
+    "total_sum": 40000,
+    "total_formatted": "40 000 so'm",
+    "notes": "Tezkor ilova buyurtmasi",
+    "status": "new"
+  },
+  "SHIFO-9722": {
+    "order_id": "SHIFO-9722",
+    "customer_name": "Mijoz (Shifo Vaqti)",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Markaziy tuman",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Dori vositasi",
+        "dosage": "Standart",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "total_formatted": "25 000 so'm",
+    "created_at": "15.11.2026, 15:14",
+    "status": "preparing",
+    "estimated_arrival": "Bugun 20:00 gacha",
+    "delivery_duration": "⏰ Bugun kechgacha"
+  },
+  "route": {
+    "order_id": "route",
+    "customer_name": "Mijoz (Shifo Vaqti)",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Markaziy tuman",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Dori vositasi",
+        "dosage": "Standart",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "total_formatted": "25 000 so'm",
+    "created_at": "15.11.2026, 15:14",
+    "status": "completed"
+  },
+  "SHIFO-3338": {
+    "order_id": "SHIFO-3338",
+    "customer_name": "Mijoz (Shifo Vaqti)",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Markaziy tuman",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Dori vositasi",
+        "dosage": "Standart",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "total_formatted": "25 000 so'm",
+    "created_at": "15.11.2026, 15:44",
+    "status": "completed",
+    "estimated_arrival": "Bugun 20:00 gacha",
+    "delivery_duration": "⏰ Bugun kechgacha"
+  },
+  "SHIFO-6509": {
+    "order_id": "SHIFO-6509",
+    "customer_name": "Mijoz (Shifo Vaqti)",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Markaziy tuman",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Dori vositasi",
+        "dosage": "Standart",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "total_formatted": "25 000 so'm",
+    "created_at": "15.11.2026, 16:11",
+    "status": "cancelled"
+  },
+  "SHIFO-3476": {
+    "order_id": "SHIFO-3476",
+    "customer_name": "Mijoz (Shifo Vaqti)",
+    "customer_phone": "+998 91 111 80 79",
+    "customer_chat_id": 977505156,
+    "region": "Farg'ona viloyati",
+    "city": "Farg'ona shahri",
+    "address": "Farg'ona shahri, Markaziy tuman",
+    "pharmacy_name": "Ibn Sino Dorixonasi #01",
+    "items": [
+      {
+        "med_name": "Dori vositasi",
+        "dosage": "Standart",
+        "quantity": 1,
+        "price": 25000
+      }
+    ],
+    "delivery_method": "🛵 Tezkor Kuryer",
+    "total_formatted": "25 000 so'm",
+    "created_at": "15.11.2026, 16:48",
+    "status": "preparing",
+    "estimated_arrival": "Bugun 20:00 gacha",
+    "delivery_duration": "⏰ Bugun kechgacha"
+  }
+}
