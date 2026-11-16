@@ -676,14 +676,20 @@ async def handle_settings(message: Message):
     pharms = load_pharmacies()
     p = pharms.get(str(message.chat.id), {})
 
+    p_reg = p.get('region', "Farg'ona viloyati")
+    p_cit = p.get('city', "Farg'ona shahri")
+    p_srv = p.get('ip_server', f"http://192.168.100.117:{HTTP_PORT}/api/order")
+    p_name = p.get('pharmacy_name', "Ibn Sino Dorixonasi")
+    p_id = p.get('pharmacy_id', "PHARM-FERG-01")
+
     settings_text = (
         "⚙️ <b>Dispetcherlik va IT Server Sozlamalari:</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🏥 <b>Dorixona:</b> {p.get('pharmacy_name', 'Ibn Sino Dorixonasi')}\n"
-        f"🆔 <b>Dorixona ID:</b> <code>{p.get('pharmacy_id', 'PHARM-FERG-01')}</code>\n"
-        f"📍 <b>Viloyat:</b> {p.get('region', 'Farg\'ona viloyati')}\n"
-        f"🏛 <b>Shahar / Tuman:</b> {p.get('city', 'Farg\'ona shahri')}\n"
-        f"🔌 <b>IT Server (IP/URL):</b> <code>{p.get('ip_server', 'http://192.168.100.117:8088/api/order')}</code>\n"
+        f"🏥 <b>Dorixona:</b> {p_name}\n"
+        f"🆔 <b>Dorixona ID:</b> <code>{p_id}</code>\n"
+        f"📍 <b>Viloyat:</b> {p_reg}\n"
+        f"🏛 <b>Shahar / Tuman:</b> {p_cit}\n"
+        f"🔌 <b>IT Server (IP/URL):</b> <code>{p_srv}</code>\n"
         f"🌐 <b>Markaziy API Porti:</b> {HTTP_PORT}\n"
         f"🛵 <b>Yetkazib berish xizmati:</b> Faol (O'rtacha 20-30 daqiqa)\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
