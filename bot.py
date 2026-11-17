@@ -701,6 +701,36 @@ async def on_customer_city(query: CallbackQuery):
 @dp.message(Command("order_medicine"))
 async def handle_customer_order_start(message: Message, state: FSMContext):
     await state.clear()
+    pharms = load_pharmacies()
+    builder = InlineKeyboardBuilder()
+
+    # Bazadagi mavjud dorixonalar ro'yxati
+    for cid_str, p in pharms.items():
+        pname = p.get("pharmacy_name", "Dorixona")
+        pcity = p.get("city", "")
+        builder.button(text=f"🏥 {pname} ({pcity})", callback_data=f"sel_pharm_{cid_str}")
+
+    builder.button(text="⚡ Eng yaqin navbatchi dorixona", callback_data="sel_pharm_any")
+    builder.adjust(1)
+
+    await message.answer(
+        "🏥 <b>1-QADAM: Dorixonani tanlang:</b>\n\n"
+        "Buyurtmangiz aynan siz tanlagan dorixonaga borishi uchun ro'yxatdan keraklisini bosing:",
+        reply_markup=builder.as_markup()
+    )
+
+
+@dp.callback_query(F.data.startswith("sel_pharm_"))
+async def on_pharmacy_chosen(query: CallbackQuery, state: FSMContext):
+    target = query.data.replace("sel_pharm_", "")
+    pharms = load_pharmacies()
+    if target in pharms:
+        pharm_name = pharms[target].get("pharmacy_name", "Ibn Sino Dorixonasi #01")
+    else:
+        pharm_name = "Eng yaqin navbatchi dorixona"
+
+    await state.update_data(pharmacy_name=pharm_name)
+
     builder = InlineKeyboardBuilder()
     for idx, med in enumerate(POPULAR_MEDS):
         builder.button(
@@ -710,9 +740,9 @@ async def handle_customer_order_start(message: Message, state: FSMContext):
     builder.button(text="✍️ Boshqa dori nomini yozish", callback_data="buy_custom_med")
     builder.adjust(1)
 
-    await message.answer(
-        "💊 <b>Qaysi dori vositasiga buyurtma bermoqchisiz?</b>\n\n"
-        "Ommabop dorilardan tanlang yoki o'zingiz dori nomini yozing:",
+    await query.message.edit_text(
+        f"🏥 <b>Tanlangan dorixona:</b> {pharm_name}\n\n"
+        "💊 <b>2-QADAM: Kerakli dori vositasini tanlang:</b>",
         reply_markup=builder.as_markup()
     )
 
@@ -833,7 +863,7 @@ async def on_order_phone_received(message: Message, state: FSMContext):
         "region": region,
         "city": city,
         "address": data.get("address", f"{city}, Markaziy tuman"),
-        "pharmacy_name": "Ibn Sino Dorixonasi #01",
+        "pharmacy_name": data.get("pharmacy_name", "Ibn Sino Dorixonasi #01"),
         "items": [
             {"med_name": mname, "dosage": dosage, "quantity": qty, "price": price}
         ],
@@ -1756,49 +1786,80 @@ async def dispatch_order_to_network(order: dict):
     target_chats = set()
     server_status = ""
 
-    # Mos keluvchi dorixonalarni topish
-    for cid_str, p in pharms.items():
-        try:
-            cid = int(cid_str)
-            p_city = p.get("city", "").lower()
-            p_region = p.get("region", "").lower()
-            p_name = p.get("pharmacy_name", "").lower()
+    # 1-BOSQICH: Agar mijoz aniq dorixonani tanlagan bo'lsa (Masalan: Ibn Sino Dorixonasi),
+    # buyurtma FAQAT va FAQAT o'sha nomdagi dorixonaga yo'naltiriladi!
+    clean_pharm_name = (pharmacy_name or "").strip()
+    is_general_selection = (not clean_pharm_name) or ("navbatchi" in clean_pharm_name.lower()) or ("eng yaqin" in clean_pharm_name.lower())
+    matched_specific_pharmacy = False
 
-            is_match = False
-            if pharmacy_name and p_name in pharmacy_name.lower():
-                is_match = True
-            elif order_city and (p_city in order_city.lower() or order_city.lower() in p_city):
-                is_match = True
-            elif order_region and (p_region in order_region.lower() or order_region.lower() in p_region):
-                is_match = True
+    if not is_general_selection:
+        t_name = clean_pharm_name.lower()
+        t_city = (order_city or "").strip().lower()
 
-            if is_match:
-                target_chats.add(cid)
-                ip_srv = p.get("ip_server")
-                if ip_srv and ip_srv.startswith("http"):
-                    res = await send_to_pharmacy_ip_server(ip_srv, order)
-                    server_status = f"{p.get('pharmacy_name')}: {res} [<code>{ip_srv}</code>]"
-        except Exception as e:
-            logger.error(f"Dorixona tekshirishda xato: {e}")
+        for cid_str, p in pharms.items():
+            try:
+                cid = int(cid_str)
+                p_name = p.get("pharmacy_name", "").strip().lower()
+                p_city = p.get("city", "").strip().lower()
+                p_id = p.get("pharmacy_id", "").strip().lower()
 
-    # Mijozning o'z chatiga dorixona boshqaruv kartasi bormasligi kerak
+                # Aniq nom yoki ID bo'yicha moslik:
+                # Masalan: "Ibn Sino" bo'lsa faqat Ibn Sino dorixonasiga boradi
+                name_match = (
+                    (t_name in p_name) or
+                    (p_name in t_name) or
+                    (p_id and p_id in t_name) or
+                    ("ibn sino" in t_name and "ibn sino" in p_name) or
+                    ("grand farm" in t_name and "grand farm" in p_name)
+                )
+                city_match = (not t_city) or (t_city in p_city) or (p_city in t_city)
+
+                if name_match and city_match:
+                    target_chats.add(cid)
+                    matched_specific_pharmacy = True
+                    ip_srv = p.get("ip_server")
+                    if ip_srv and ip_srv.startswith("http"):
+                        res = await send_to_pharmacy_ip_server(ip_srv, order)
+                        server_status = f"{p.get('pharmacy_name')}: {res} [<code>{ip_srv}</code>]"
+            except Exception as e:
+                logger.error(f"Aniq dorixonani tekshirishda xato: {e}")
+
+    # 2-BOSQICH: Agar aniq dorixona belgilanmagan bo'lsa (yoki umumiy 'Navbatchi dorixona' tanlangan bo'lsa),
+    # o'sha shahardagi barcha dorixonalarga yuboriladi!
+    if not matched_specific_pharmacy:
+        for cid_str, p in pharms.items():
+            try:
+                cid = int(cid_str)
+                p_city = p.get("city", "").lower()
+                p_region = p.get("region", "").lower()
+                if order_city and (p_city in order_city.lower() or order_city.lower() in p_city):
+                    target_chats.add(cid)
+                elif order_region and (p_region in order_region.lower() or order_region.lower() in p_region):
+                    target_chats.add(cid)
+            except Exception as e:
+                logger.error(f"Hududiy dorixonani tekshirishda xato: {e}")
+
+    # 3-BOSQICH: Mijozning o'z chatiga HECH QACHON dorixona boshqaruv kartasi bormasligi shart!
     customer_target_id = int(order.get("customer_chat_id") or 977505156)
     target_chats.discard(customer_target_id)
 
-    # Admin har doim nazorat uchun qo'shiladi
-    try:
-        if ADMIN_CHAT_ID:
-            target_chats.add(int(ADMIN_CHAT_ID))
-    except Exception:
-        pass
+    # Faqat umumiy navbatchi buyurtmalarda yoki dorixona topilmaganda admin qo'shilishi mumkin (lekin mijoz bo'lmasa)
+    if not matched_specific_pharmacy and ADMIN_CHAT_ID:
+        try:
+            admin_id = int(ADMIN_CHAT_ID)
+            if admin_id != customer_target_id:
+                target_chats.add(admin_id)
+        except Exception:
+            pass
 
-    # Agar ro'yxatdan o'tgan birorta ham dorixona topilmasa, bazadagi barcha dorixonalarga uzatish
-    if not target_chats:
+    # Agar aniq dorixona tanlanmagan bo'lsa va ro'yxat bo'sh qolsa, bazadagi barcha dorixonalarga uzatish
+    if not matched_specific_pharmacy and not target_chats:
         for cid_str in pharms.keys():
             try:
                 target_chats.add(int(cid_str))
             except Exception:
                 pass
+        target_chats.discard(customer_target_id)
 
     card_text = format_order_card(order, server_status=server_status)
 
@@ -1824,11 +1885,13 @@ async def api_order_status_handler(request: web.Request):
     if not order_id:
         return web.json_response({"success": False, "error": "order_id talab qilinadi"}, status=400)
 
-    clean_id = order_id.lstrip("#")
-    order = ACTIVE_ORDERS.get(clean_id) or ACTIVE_ORDERS.get(f"#{clean_id}")
+    all_orders = load_orders()
+    clean_id = order_id.lstrip("#").strip()
+    order = all_orders.get(clean_id) or all_orders.get(f"#{clean_id}") or ACTIVE_ORDERS.get(clean_id) or ACTIVE_ORDERS.get(f"#{clean_id}")
     if not order:
-        for oid, o in ACTIVE_ORDERS.items():
-            if clean_id.lower() in oid.lower():
+        merged = {**all_orders, **ACTIVE_ORDERS}
+        for oid, o in merged.items():
+            if clean_id.lower() in oid.lower() or oid.lower() in clean_id.lower():
                 order = o
                 break
 
