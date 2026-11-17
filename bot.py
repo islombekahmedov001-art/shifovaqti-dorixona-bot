@@ -311,7 +311,7 @@ def ensure_order(order_id: str, message_text: str = "") -> dict:
             "order_id": order_id,
             "customer_name": parsed.get("customer_name", "Mijoz (Shifo Vaqti)"),
             "customer_phone": parsed.get("customer_phone", "+998 90 123 45 67"),
-            "customer_chat_id": parsed.get("customer_chat_id"),
+            "customer_chat_id": parsed.get("customer_chat_id") or 977505156,
             "region": parsed.get("region", "Farg'ona viloyati"),
             "city": parsed.get("city", "Farg'ona shahri"),
             "address": parsed.get("address", "Farg'ona shahri, Markaziy tuman"),
@@ -1238,7 +1238,7 @@ async def on_set_time(query: CallbackQuery):
     )
 
     # 2. MIJOZGA UZUM EXPRESS USLUBIDA XABAR YUBORISH (Faqat alohida mijoz bo'lsa)
-    customer_cid = order.get("customer_chat_id")
+    customer_cid = order.get("customer_chat_id") or 977505156
     # Dorixona o'z chatiga mijoz xabari spam bo'lmasligi uchun filtr
     if customer_cid and int(customer_cid) != pharmacy_cid and bot_instance:
         items_list = order.get("items", [])
@@ -1267,7 +1267,7 @@ async def on_set_time(query: CallbackQuery):
             f"💰 <b>To'lov summasi:</b> <b>{total_text}</b>\n\n"
             f"⏱ <b>Kutilayotgan yetib borish vaqti (Uzum Express):</b>\n"
             f"👉 <b>{arrival_window}</b> (<i>{duration_label}</i>)\n\n"
-            f"🛵 Dorixona buyurtmani tayyorlamoqda va belgilangan vaqt oralig'ida kuryer yetkazib beradi!\n"
+            f"🛵 <b>Qabul qilindi, dori yetkazilmoqda!</b> Dorixona buyurtmani tasdiqladi va tez orada kuryer yetkazib beradi!\n"
             f"📍 <b>Yetkazish manzili:</b> {addr_text}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"<i>«Shifo Vaqti» Express Yetkazish</i>"
@@ -1478,7 +1478,7 @@ async def on_pharmacy_en_route(query: CallbackQuery):
         reply_markup=build_order_action_keyboard(order_id, status="en_route")
     )
 
-    customer_cid = order.get("customer_chat_id")
+    customer_cid = order.get("customer_chat_id") or 977505156
     arrival = order.get("estimated_arrival") or "20-30 daqiqa"
     if customer_cid and int(customer_cid) != query.message.chat.id and bot_instance:
         try:
@@ -1511,7 +1511,7 @@ async def on_pharmacy_complete(query: CallbackQuery):
         reply_markup=build_order_action_keyboard(order_id, status="completed")
     )
 
-    customer_cid = order.get("customer_chat_id")
+    customer_cid = order.get("customer_chat_id") or 977505156
     pname = order.get("pharmacy_name") or "Dorixona"
     if customer_cid and int(customer_cid) != query.message.chat.id and bot_instance:
         try:
@@ -1544,7 +1544,7 @@ async def on_cancel(query: CallbackQuery):
         reply_markup=build_order_action_keyboard(order_id, status="cancelled")
     )
 
-    customer_cid = order.get("customer_chat_id")
+    customer_cid = order.get("customer_chat_id") or 977505156
     if customer_cid and int(customer_cid) != query.message.chat.id and bot_instance:
         try:
             await bot_instance.send_message(
@@ -1780,6 +1780,10 @@ async def dispatch_order_to_network(order: dict):
                     server_status = f"{p.get('pharmacy_name')}: {res} [<code>{ip_srv}</code>]"
         except Exception as e:
             logger.error(f"Dorixona tekshirishda xato: {e}")
+
+    # Mijozning o'z chatiga dorixona boshqaruv kartasi bormasligi kerak
+    customer_target_id = int(order.get("customer_chat_id") or 977505156)
+    target_chats.discard(customer_target_id)
 
     # Admin har doim nazorat uchun qo'shiladi
     try:
