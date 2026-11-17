@@ -14,6 +14,7 @@ import time
 import subprocess
 import urllib.request
 import urllib.error
+import ssl
 import logging
 
 logging.basicConfig(
@@ -34,6 +35,7 @@ PRIMARY_SERVER_URL = os.getenv("PRIMARY_SERVER_URL", "https://shifovaqti-dorixon
 CHECK_INTERVAL_SECONDS = 12
 
 local_bot_process = None
+ssl_ctx = ssl._create_unverified_context()
 
 
 def is_primary_alive(url: str) -> bool:
@@ -47,7 +49,7 @@ def is_primary_alive(url: str) -> bool:
             check_url,
             headers={"User-Agent": "ShifoVaqti-Failover-Watchdog/1.0"}
         )
-        with urllib.request.urlopen(req, timeout=5) as response:
+        with urllib.request.urlopen(req, timeout=5, context=ssl_ctx) as response:
             return response.status in (200, 204)
     except Exception:
         return False

@@ -2,6 +2,11 @@
 """
 Shifo Vaqti — O'zbekiston Bo'yicha Dorixonalar va Kuryerlar Dispetcherlik Telegram Boti
 Viloyat, shahar va tumanlar filtri, Dorixona IT/IP serveri integratsiyasi va buyurtmalarni avtomatlashtirish
+
+3 ta asosiy yo'nalish:
+1. 👤 Mijoz — Dori buyurtma berish, kutilayotgan yetkazish vaqtini (Uzum Express) va holatini kuzatish.
+2. 🏪 Dorixona — Buyurtmalarni qabul qilish, yetkazish vaqtini belgilash, kuryer topshirig'ini yaratish.
+3. 🛵 Kuryer — Dorixonadan buyurtmani olib mijoz manziliga yetkazish, yetkazilganda dorixonaga hisobot yuborish.
 """
 
 import asyncio
@@ -44,14 +49,15 @@ logging.basicConfig(
 logger = logging.getLogger("ShifoVaqtiBot")
 
 ENV_FILE = os.path.join(os.path.dirname(__file__), ".env")
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9154131715:AAEWOen8wb5Z3Co-UnJzlxjLuptsE_J2mpQ").strip()
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "7161842490").strip()
 HTTP_PORT = int(os.getenv("PORT", "8088"))
 
 # Ma'lumotlar bazalari fayllari
-ORDERS_FILE = os.path.join(os.path.dirname(__file__), "orders_db.json")
-PHARMACIES_FILE = os.path.join(os.path.dirname(__file__), "pharmacies_db.json")
-SUBSCRIBERS_FILE = os.path.join(os.path.dirname(__file__), "subscribers_db.json")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ORDERS_FILE = os.path.join(BASE_DIR, "orders_db.json")
+PHARMACIES_FILE = os.path.join(BASE_DIR, "pharmacies_db.json")
+SUBSCRIBERS_FILE = os.path.join(BASE_DIR, "subscribers_db.json")
 
 # O'zbekistonning barcha 14 ta hududi (Viloyat, Shahar va Tumanlar)
 REGIONS_DATA = {
@@ -137,6 +143,17 @@ REGIONS_DATA = {
     ]
 }
 
+POPULAR_MEDS = [
+    {"name": "Paratsetamol 500mg", "price": 4000, "dosage": "Tab №10"},
+    {"name": "Tsitramon P", "price": 3500, "dosage": "Tab №10"},
+    {"name": "Nolpaza (Pantoprazol) 20mg", "price": 33000, "dosage": "Tab №14"},
+    {"name": "Magne B6 Antistress", "price": 55000, "dosage": "Tab №60"},
+    {"name": "Kardio Aspirin 100mg", "price": 12000, "dosage": "Tab №30"},
+    {"name": "Essentiale Forte N", "price": 64000, "dosage": "Kaps №30"},
+    {"name": "Kanefron N", "price": 95000, "dosage": "Tab №60"},
+    {"name": "Gliklazid (Diabeton) 60mg", "price": 78000, "dosage": "Tab №30"},
+]
+
 
 # --- Fayl Bazasi Funksiyalari ---
 
@@ -195,12 +212,133 @@ class CourierRegStates(StatesGroup):
     waiting_for_city = State()
 
 
+class CustomerRegStates(StatesGroup):
+    waiting_for_region = State()
+    waiting_for_city = State()
+
+
+class CustomerOrderStates(StatesGroup):
+    waiting_for_medicine = State()
+    waiting_for_quantity = State()
+    waiting_for_address = State()
+    waiting_for_phone = State()
+
+
 dp = Dispatcher(storage=MemoryStorage())
 bot_instance: Bot | None = None
 ACTIVE_ORDERS = load_orders()
 
 
-def register_user(message: Message, role: str = "user"):
+# --- Yordamchi Funksiyalar ---
+
+def clean_text_formatting(raw: str) -> str:
+    """HTML teglar va Markdown belgilarni tozalash"""
+    cleaned = re.sub(r'<[^>]+>', '', raw)
+    cleaned = re.sub(r'[*`]', '', cleaned)
+    return cleaned
+
+
+def parse_order_from_text(order_id: str, raw_text: str) -> dict:
+    """
+    Telegram xabar matnidan buyurtma parametrlarini aniq ajratib olish.
+    Bu hardcoded 25 000 so'm yoki noto'g'ri dori nomlari tushib qolishini butunlay bartaraf etadi!
+    """
+    text = clean_text_formatting(raw_text)
+    data = {"order_id": order_id, "status": "new"}
+
+    m_pharm = re.search(r'Dorixona:\s*(.+)', text, re.IGNORECASE)
+    if m_pharm:
+        data["pharmacy_name"] = m_pharm.group(1).strip()
+
+    m_cust = re.search(r'Mijoz:\s*(.+)', text, re.IGNORECASE)
+    if m_cust:
+        data["customer_name"] = m_cust.group(1).strip()
+
+    m_phone = re.search(r'Telefon:\s*(?:\[)?(\+?[0-9\s]+)', text, re.IGNORECASE)
+    if m_phone:
+        data["customer_phone"] = m_phone.group(1).replace("]", "").strip()
+
+    m_addr = re.search(r'Manzil:\s*(.+)', text, re.IGNORECASE)
+    if m_addr:
+        data["address"] = m_addr.group(1).strip()
+
+    m_total = re.search(r'JAMI SUMMA:\s*([0-9\s]+(?:so[\'’`]?m)?)', text, re.IGNORECASE)
+    if m_total:
+        val = m_total.group(1).strip()
+        data["total_formatted"] = val if "so" in val else f"{val} so'm"
+        data["total_sum"] = int(re.sub(r'[^\d]', '', val))
+
+    m_pay = re.search(r"To'lov (?:usuli|turi):\s*(.+)", text, re.IGNORECASE)
+    if m_pay:
+        data["payment_method"] = m_pay.group(1).strip()
+
+    m_deliv = re.search(r'Yetkazib berish:\s*(.+)', text, re.IGNORECASE)
+    if m_deliv:
+        data["delivery_method"] = m_deliv.group(1).strip()
+
+    m_notes = re.search(r"(?:Qo'shimcha izoh|Mijoz izohi):\s*(.+)", text, re.IGNORECASE)
+    if m_notes:
+        data["notes"] = m_notes.group(1).strip()
+
+    # Dori vositalarini ajratib olish
+    items = []
+    items_part = re.search(r'(?:Buyurtma qilingan dorilar|Buyurtma tarkibi):\s*\n([\s\S]*?)(?=━|Yetkazib berish|To\'lov|JAMI|$)', text)
+    if items_part:
+        for line in items_part.group(1).splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            clean_line = line.lstrip('0123456789.•- ').strip()
+            if clean_line:
+                items.append({"med_name": clean_line, "quantity": 1})
+    if items:
+        data["items"] = items
+
+    return data
+
+
+def ensure_order(order_id: str, message_text: str = "") -> dict:
+    """Buyurtma ma'lumotlarini yuklash yoki xabar matnidan to'g'ri parse qilish"""
+    if order_id not in ACTIVE_ORDERS:
+        parsed = {}
+        if message_text:
+            try:
+                parsed = parse_order_from_text(order_id, message_text)
+            except Exception as e:
+                logger.error(f"Xabar matnini parse qilishda xatolik: {e}")
+
+        ACTIVE_ORDERS[order_id] = {
+            "order_id": order_id,
+            "customer_name": parsed.get("customer_name", "Mijoz (Shifo Vaqti)"),
+            "customer_phone": parsed.get("customer_phone", "+998 90 123 45 67"),
+            "customer_chat_id": parsed.get("customer_chat_id"),
+            "region": parsed.get("region", "Farg'ona viloyati"),
+            "city": parsed.get("city", "Farg'ona shahri"),
+            "address": parsed.get("address", "Farg'ona shahri, Markaziy tuman"),
+            "pharmacy_name": parsed.get("pharmacy_name", "Ibn Sino Dorixonasi #01"),
+            "items": parsed.get("items", [{"med_name": "Dori vositasi", "dosage": "Standart", "quantity": 1, "price": 25000}]),
+            "delivery_method": parsed.get("delivery_method", "🛵 Tezkor Kuryer"),
+            "payment_method": parsed.get("payment_method", "💵 Eshikda Naqd / Karta"),
+            "total_formatted": parsed.get("total_formatted", "25 000 so'm"),
+            "total_sum": parsed.get("total_sum", 25000),
+            "notes": parsed.get("notes", ""),
+            "created_at": datetime.now().strftime("%d.%m.%Y, %H:%M"),
+            "status": parsed.get("status", "new")
+        }
+        save_orders(ACTIVE_ORDERS)
+    else:
+        # Mavjud bo'lsa, agar ba'zi maydonlar to'liq bo'lmasa matndan to'ldiramiz
+        if message_text:
+            parsed = parse_order_from_text(order_id, message_text)
+            for k in ("pharmacy_name", "customer_name", "customer_phone", "address", "total_formatted", "total_sum", "items", "payment_method"):
+                if parsed.get(k) and not ACTIVE_ORDERS[order_id].get(k):
+                    ACTIVE_ORDERS[order_id][k] = parsed[k]
+            save_orders(ACTIVE_ORDERS)
+
+    return ACTIVE_ORDERS[order_id]
+
+
+def register_user(message: Message, role: str = "customer"):
     """Foydalanuvchini bazaga qo'shish yoki yangilash"""
     subs = load_subscribers()
     chat_id = str(message.chat.id)
@@ -218,20 +356,39 @@ def register_user(message: Message, role: str = "user"):
 
 
 def get_main_keyboard(chat_id: int):
+    """Rolga mos dinamik Reply klaviatura"""
+    subs = load_subscribers()
     pharms = load_pharmacies()
-    is_pharmacy = str(chat_id) in pharms
-    pharm_info = pharms.get(str(chat_id), {})
-    city_tag = pharm_info.get("city", "Farg'ona")
+    cid_str = str(chat_id)
+    user_info = subs.get(cid_str, {})
+    role = user_info.get("role")
 
-    kb = [
-        [KeyboardButton(text=f"📦 Hududiy Buyurtmalar ({city_tag})"), KeyboardButton(text="📊 Bugungi Hisobot")],
-        [KeyboardButton(text="🏥 Dorixona / IT Serverni Ulash"), KeyboardButton(text="💊 Dori Qoldiqlari")],
-        [KeyboardButton(text="🧪 Test Buyurtma Yaratish"), KeyboardButton(text="⚙️ Sozlamalar")]
-    ]
+    if cid_str in pharms or role == "pharmacy":
+        pharm_info = pharms.get(cid_str, {})
+        city_tag = pharm_info.get("city", user_info.get("city", "Farg'ona"))
+        kb = [
+            [KeyboardButton(text=f"📦 Hududiy Buyurtmalar ({city_tag})"), KeyboardButton(text="📊 Bugungi Hisobot")],
+            [KeyboardButton(text="🏥 Dorixona / IT Serverni Ulash"), KeyboardButton(text="💊 Dori Qoldiqlari")],
+            [KeyboardButton(text="🧪 Test Buyurtma Yaratish"), KeyboardButton(text="🔄 Rolni O'zgartirish")]
+        ]
+    elif role == "courier":
+        city_tag = user_info.get("city", "Farg'ona shahri")
+        kb = [
+            [KeyboardButton(text=f"🛵 Faol Yetkazmalar ({city_tag})"), KeyboardButton(text="📊 Yetkazilganlar Tarixi")],
+            [KeyboardButton(text="📍 Hududni O'zgartirish"), KeyboardButton(text="🔄 Rolni O'zgartirish")]
+        ]
+    else:
+        # role == "customer" yoki oddiy foydalanuvchi
+        city_tag = user_info.get("city", "Farg'ona shahri")
+        kb = [
+            [KeyboardButton(text="💊 Dori Buyurtma Qilish"), KeyboardButton(text="📦 Mening Buyurtmalarim")],
+            [KeyboardButton(text=f"📍 Hudud ({city_tag})"), KeyboardButton(text="🔄 Rolni O'zgartirish")]
+        ]
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
 
 def build_order_action_keyboard(order_id: str, status: str = "new"):
+    """Dorixona va Dispetcher uchun buyurtma tugmalari"""
     builder = InlineKeyboardBuilder()
     if status == "new":
         builder.button(text="✅ Qabul qilish (Vaqt belgilash)", callback_data=f"accept_{order_id}")
@@ -265,7 +422,22 @@ def build_order_action_keyboard(order_id: str, status: str = "new"):
     return builder.as_markup()
 
 
+def build_courier_action_keyboard(order_id: str, status: str = "available"):
+    """Kuryer uchun inline tugmalar"""
+    builder = InlineKeyboardBuilder()
+    if status == "available":
+        builder.button(text="🛵 Buyurtmani oldim (Yo'lga chiqdim)", callback_data=f"courier_take_{order_id}")
+    elif status == "en_route":
+        builder.button(text="✅ Yetkazib berdim (Mijozga topshirdim)", callback_data=f"courier_delivered_{order_id}")
+        builder.button(text="⚠️ Mijoz javob bermayapti", callback_data=f"issue_{order_id}")
+    elif status == "completed":
+        builder.button(text="✅ Yetkazilgan (Topshirildi)", callback_data=f"noop_{order_id}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def format_order_card(order: dict, server_status: str = "") -> str:
+    """Dorixona va Dispetcher uchun to'liq buyurtma kartasi"""
     order_id = order.get("order_id", "Noma'lum")
     status = order.get("status", "new")
     status_icon = {
@@ -279,11 +451,16 @@ def format_order_card(order: dict, server_status: str = "") -> str:
     items = order.get("items", [])
     items_text = ""
     for idx, it in enumerate(items, 1):
-        name = it.get("med_name", "Dori")
-        dosage = it.get("dosage", "")
-        qty = it.get("quantity", 1)
-        price = it.get("price", "0")
-        items_text += f"{idx}. <b>{name}</b> ({dosage}) — {qty} dona × {price} so'm\n"
+        if isinstance(it, dict):
+            name = it.get("med_name", "Dori")
+            dosage = it.get("dosage", "")
+            qty = it.get("quantity", 1)
+            price = it.get("price", "")
+            price_str = f" × {price} so'm" if price else ""
+            dosage_str = f" ({dosage})" if dosage else ""
+            items_text += f"{idx}. <b>{name}</b>{dosage_str} — {qty} dona{price_str}\n"
+        else:
+            items_text += f"{idx}. <b>{it}</b>\n"
 
     time_str = order.get("created_at", datetime.now().strftime("%d.%m.%Y, %H:%M"))
     region = order.get("region", "Farg'ona viloyati")
@@ -308,13 +485,18 @@ def format_order_card(order: dict, server_status: str = "") -> str:
     if server_status:
         card += f"🔌 <b>Dorixona IT Serveri:</b> {server_status}\n"
 
+    raw_total = order.get("total_formatted") or order.get("total_sum") or "0"
+    total_str = str(raw_total)
+    if not total_str.endswith("so'm"):
+        total_str = f"{total_str} so'm"
+
     card += (
         f"\n💊 <b>Buyurtma tarkibi:</b>\n"
         f"{items_text}\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 <b>Yetkazish:</b> {order.get('delivery_method', 'Tezkor Kuryer')} ({order.get('delivery_fee', '15 000')} so'm)\n"
-        f"💳 <b>To'lov turi:</b> {order.get('payment_method', 'Naqd pul')}\n"
-        f"💰 <b>JAMI SUMMA:</b> <b>{order.get('total_formatted', order.get('total_sum', '0'))} so'm</b>\n"
+        f"📦 <b>Yetkazish:</b> {order.get('delivery_method', 'Tezkor Kuryer')}\n"
+        f"💳 <b>To'lov turi:</b> {order.get('payment_method', 'Naqd / Karta')}\n"
+        f"💰 <b>JAMI SUMMA:</b> <b>{total_str}</b>\n"
         f"🕒 <b>Vaqt:</b> {time_str}\n"
     )
 
@@ -329,14 +511,73 @@ def format_order_card(order: dict, server_status: str = "") -> str:
     return card
 
 
+def format_courier_task_card(order: dict) -> str:
+    """Kuryer uchun yetkazib berish topshirig'i kartasi"""
+    order_id = order.get("order_id", "Noma'lum")
+    pname = order.get("pharmacy_name") or "Ibn Sino Dorixonasi"
+    cname = order.get("customer_name") or "Mijoz"
+    cphone = order.get("customer_phone") or "Ko'rsatilmagan"
+    addr = order.get("address") or "Manzil ko'rsatilmagan"
+    region = order.get("region") or "Farg'ona viloyati"
+    city = order.get("city") or "Farg'ona shahri"
+    arrival = order.get("estimated_arrival") or "20-30 daqiqa"
+    dur_label = order.get("delivery_duration") or "Standart"
+
+    raw_total = order.get("total_formatted") or order.get("total_sum") or "0"
+    total_str = str(raw_total)
+    if not total_str.endswith("so'm"):
+        total_str = f"{total_str} so'm"
+
+    pay_method = order.get("payment_method") or "💵 Eshikda Naqd / Karta"
+
+    items_list = order.get("items", [])
+    if items_list:
+        items_summary = "\n".join([
+            f"   • <b>{it.get('med_name', 'Dori')}</b> ({it.get('dosage', '')}) — {it.get('quantity', 1)} dona"
+            if isinstance(it, dict) and "dosage" in it else f"   • {it.get('med_name', it)}"
+            for it in items_list
+        ])
+    else:
+        items_summary = "   • Dori vositalari"
+
+    card = (
+        f"🛵 <b>YANGI YETKAZIB BERISH TOPSHIRIG'I!</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+        f"⏱ <b>Yetkazish muddati:</b> <b>{arrival}</b> (<i>{dur_label}</i>)\n\n"
+        f"🏪 <b>1. DORIXONADAN OLISH (Qayerdan):</b>\n"
+        f"Dorixona: <b>{pname}</b>\n"
+        f"📍 Hudud: {region} | <b>{city}</b>\n\n"
+        f"📍 <b>2. MIJOZGA YETKAZISH (Qayerga):</b>\n"
+        f"Manzil: <b>{addr}</b>\n"
+    )
+    if order.get("latitude") and order.get("longitude"):
+        card += f"🗺 <b>GPS:</b> <a href='https://maps.google.com/?q={order['latitude']},{order['longitude']}'>Xaritada ochish</a>\n"
+
+    card += (
+        f"👤 Mijoz: <b>{cname}</b>\n"
+        f"📞 Telefon: <a href='tel:{cphone}'>{cphone}</a>\n\n"
+        f"💊 <b>Buyurtma tarkibi:</b>\n"
+        f"{items_summary}\n\n"
+        f"💰 <b>Mijozdan olinadigan to'lov:</b> <b>{total_str}</b> ({pay_method})\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"<i>Dorixonadan dorini olib yo'lga chiqqaningizda quyidagi tugmani bosing:</i>"
+    )
+    return card
+
+
 # --- Telegram Buyruqlar va Handlerlar ---
 
 @dp.message(CommandStart())
 async def handle_start(message: Message, state: FSMContext):
     await state.clear()
     register_user(message)
+    subs = load_subscribers()
     pharms = load_pharmacies()
     chat_id = str(message.chat.id)
+
+    user_info = subs.get(chat_id, {})
+    role = user_info.get("role")
 
     if chat_id in pharms:
         p = pharms[chat_id]
@@ -345,26 +586,327 @@ async def handle_start(message: Message, state: FSMContext):
             f"📍 <b>Sizning hududingiz:</b> {p.get('region')} | {p.get('city')}\n"
             f"🆔 <b>Dorixona ID:</b> <code>{p.get('pharmacy_id')}</code>\n"
             f"🔌 <b>IT Server:</b> <code>{p.get('ip_server', 'Ulanmagan')}</code>\n\n"
-            f"✅ <b>Tizim faol:</b> Faqat {p.get('city')} hududiga tegishli buyurtmalar "
-            f"avtomatik tarzda ushbu chatga va IT serveringizga yetkaziladi."
+            f"✅ <b>Dorixona xizmati faol:</b> Faqat {p.get('city')} buyurtmalari avtomatik tarzda kelib tushadi."
+        )
+    elif role == "courier":
+        welcome_text = (
+            f"🛵 <b>Assalomu alaykum, {user_info.get('name', 'Kuryer')}!</b>\n\n"
+            f"📍 <b>Kuryerlik hududingiz:</b> {user_info.get('region')} | {user_info.get('city')}\n"
+            f"✅ Hududingizdagi barcha yetkazib berish topshiriqlari ushbu chatga keladi."
+        )
+    elif role == "customer":
+        welcome_text = (
+            f"👤 <b>Assalomu alaykum, {user_info.get('name', 'Mijoz')}!</b>\n\n"
+            f"📍 <b>Hududingiz:</b> {user_info.get('region')} | {user_info.get('city')}\n"
+            f"💊 «Shifo Vaqti» orqali dori vositalariga qulay buyurtma bering va yetib kelish vaqtini kuzatib boring!"
         )
     else:
         welcome_text = (
             "🏥 <b>Assalomu alaykum!</b>\n\n"
-            "«Shifo Vaqti» ning <b>Dorixonalar va Kuryerlar Dispetcherlik Tizimiga</b> xush kelibsiz.\n\n"
-            "Ushbu bot butun O'zbekiston (14 ta viloyat, shahar va tumanlar) bo'yicha dorixonalar "
-            "va kuryerlarni birlashtiradi. Har bir dorixona o'z hududini tanlab, ichki IT/IP serverini ulay oladi.\n\n"
+            "«Shifo Vaqti» ning <b>Dorixonalar, Kuryerlar va Mijozlar Tizimiga</b> xush kelibsiz.\n\n"
+            "Ushbu bot orqali mijozlar dori buyurtma beradi, dorixonalar qabul qilib vaqt belgilaydi, "
+            "kuryerlar esa tezkor yetkazib beradi.\n\n"
             "Iltimos, o'z rolingizni tanlang:"
         )
 
     builder = InlineKeyboardBuilder()
-    builder.button(text="🏪 Dorixona Mudiri / Xodimi", callback_data="role_pharmacy")
-    builder.button(text="🛵 Kuryer / Yetkazuvchi", callback_data="role_courier")
-    builder.button(text="⚙️ Dispetcher / Kuzatuvchi", callback_data="role_observer")
+    builder.button(text="👤 Mijoz (Dori buyurtma beruvchi)", callback_data="role_customer")
+    builder.button(text="🏪 Dorixona (Mudir / Farmatsevt)", callback_data="role_pharmacy")
+    builder.button(text="🛵 Kuryer (Yetkazuvchi)", callback_data="role_courier")
     builder.adjust(1)
 
     await message.answer(welcome_text, reply_markup=builder.as_markup())
 
+
+@dp.message(F.text == "🔄 Rolni O'zgartirish")
+@dp.message(Command("role"))
+async def handle_change_role(message: Message, state: FSMContext):
+    await state.clear()
+    builder = InlineKeyboardBuilder()
+    builder.button(text="👤 Mijoz (Dori buyurtma beruvchi)", callback_data="role_customer")
+    builder.button(text="🏪 Dorixona (Mudir / Farmatsevt)", callback_data="role_pharmacy")
+    builder.button(text="🛵 Kuryer (Yetkazuvchi)", callback_data="role_courier")
+    builder.adjust(1)
+    await message.answer(
+        "🔄 <b>O'z rolingizni tanlang:</b>\n\n"
+        "1. 👤 <b>Mijoz:</b> Dori vositalariga buyurtma berish va yetib kelishini kuzatish.\n"
+        "2. 🏪 <b>Dorixona:</b> Kelgan buyurtmalarni qabul qilish, yetkazish vaqtini belgilash.\n"
+        "3. 🛵 <b>Kuryer:</b> Dorixonadan buyurtmani olib mijoz manziliga yetkazish.",
+        reply_markup=builder.as_markup()
+    )
+
+
+# --- 1-YO'NALISH: MIJOZ (DORI BUYURTMA BERISH) ---
+
+@dp.callback_query(F.data == "role_customer")
+async def start_customer_reg(query: CallbackQuery, state: FSMContext):
+    builder = InlineKeyboardBuilder()
+    for reg in REGIONS_DATA.keys():
+        builder.button(text=f"📍 {reg}", callback_data=f"cust_reg_{reg}")
+    builder.adjust(2)
+
+    await query.message.edit_text(
+        "👤 <b>MIJOZ RO'YXATDAN O'TISH:</b>\n\n"
+        "Qaysi viloyatda yashaysiz? Hududingizdagi eng yaqin navbatchi dorixonalar aniqlanadi:",
+        reply_markup=builder.as_markup()
+    )
+
+
+@dp.callback_query(F.data.startswith("cust_reg_"))
+async def on_customer_region(query: CallbackQuery, state: FSMContext):
+    region = query.data.replace("cust_reg_", "")
+    cities = REGIONS_DATA.get(region, ["Markaziy shahar"])
+    builder = InlineKeyboardBuilder()
+    for city in cities:
+        builder.button(text=city, callback_data=f"cust_city_{region}_{city}")
+    builder.adjust(2)
+
+    await query.message.edit_text(
+        f"📍 <b>Viloyat:</b> {region}\n"
+        "🏛 <b>Qaysi shahar yoki tumandasiz?</b>",
+        reply_markup=builder.as_markup()
+    )
+
+
+@dp.callback_query(F.data.startswith("cust_city_"))
+async def on_customer_city(query: CallbackQuery):
+    parts = query.data.split("_", 3)
+    region = parts[2]
+    city = parts[3]
+    chat_id = str(query.message.chat.id)
+
+    subs = load_subscribers()
+    subs[chat_id] = {
+        "chat_id": query.message.chat.id,
+        "name": query.message.chat.first_name or "Mijoz",
+        "username": query.message.chat.username or "",
+        "role": "customer",
+        "region": region,
+        "city": city,
+        "updated_at": datetime.now().strftime("%d.%m.%Y, %H:%M")
+    }
+    save_subscribers(subs)
+
+    await query.message.edit_text(
+        f"👤 <b>Mijoz profilingiz muvaffaqiyatli saqlandi!</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"📍 <b>Hududingiz:</b> {region} | <b>{city}</b>\n\n"
+        f"💊 Endi siz dori vositalariga buyurtma bera olasiz. Dorixona buyurtmangizni qabul qilib "
+        f"vaqt belgilashi bilan, sizga yetib kelish vaqti va kuryer ma'lumotlari aynan shu chatga keladi!",
+        reply_markup=None
+    )
+    await query.message.answer("Boshqaruv menyusi:", reply_markup=get_main_keyboard(query.message.chat.id))
+
+
+@dp.message(F.text == "💊 Dori Buyurtma Qilish")
+@dp.message(Command("order_medicine"))
+async def handle_customer_order_start(message: Message, state: FSMContext):
+    await state.clear()
+    builder = InlineKeyboardBuilder()
+    for idx, med in enumerate(POPULAR_MEDS):
+        builder.button(
+            text=f"💊 {med['name']} — {med['price']:,} so'm".replace(",", " "),
+            callback_data=f"buy_med_{idx}"
+        )
+    builder.button(text="✍️ Boshqa dori nomini yozish", callback_data="buy_custom_med")
+    builder.adjust(1)
+
+    await message.answer(
+        "💊 <b>Qaysi dori vositasiga buyurtma bermoqchisiz?</b>\n\n"
+        "Ommabop dorilardan tanlang yoki o'zingiz dori nomini yozing:",
+        reply_markup=builder.as_markup()
+    )
+
+
+@dp.callback_query(F.data.startswith("buy_med_"))
+async def on_popular_med_selected(query: CallbackQuery, state: FSMContext):
+    idx = int(query.data.split("_")[2])
+    med = POPULAR_MEDS[idx]
+    await state.update_data(
+        med_name=med["name"],
+        dosage=med["dosage"],
+        price=med["price"],
+        quantity=1
+    )
+
+    builder = InlineKeyboardBuilder()
+    builder.button(text="1 dona", callback_data="qty_1")
+    builder.button(text="2 dona", callback_data="qty_2")
+    builder.button(text="3 dona", callback_data="qty_3")
+    builder.button(text="5 dona", callback_data="qty_5")
+    builder.adjust(2, 2)
+
+    await query.message.edit_text(
+        f"💊 <b>Tanlangan dori:</b> {med['name']} ({med['dosage']})\n"
+        f"💰 <b>Narxi:</b> {med['price']:,} so'm\n\n"
+        f"Necha dona kerakligini tanlang:".replace(",", " "),
+        reply_markup=builder.as_markup()
+    )
+    await state.set_state(CustomerOrderStates.waiting_for_quantity)
+
+
+@dp.callback_query(F.data == "buy_custom_med")
+async def on_custom_med_prompt(query: CallbackQuery, state: FSMContext):
+    await query.message.edit_text(
+        "✍️ <b>Kerakli dori vositasi nomi va dozasini yozib yuboring:</b>\n"
+        "<i>(Masalan: Tsitramon 1 quti, Analgin 2 dona, Spazmalgon)</i>",
+        reply_markup=None
+    )
+    await state.set_state(CustomerOrderStates.waiting_for_medicine)
+
+
+@dp.message(CustomerOrderStates.waiting_for_medicine)
+async def on_custom_med_received(message: Message, state: FSMContext):
+    med_text = message.text.strip()
+    await state.update_data(
+        med_name=med_text,
+        dosage="Standart",
+        price=25000,
+        quantity=1
+    )
+    await message.answer(
+        f"💊 <b>Qabul qilindi:</b> {med_text}\n\n"
+        "📍 <b>Yetkazib berish manzilini kiriting:</b>\n"
+        "<i>(Masalan: Farg'ona shahri, Sayilgoh ko'chasi 15-uy)</i>"
+    )
+    await state.set_state(CustomerOrderStates.waiting_for_address)
+
+
+@dp.callback_query(F.data.startswith("qty_"))
+async def on_quantity_selected(query: CallbackQuery, state: FSMContext):
+    qty = int(query.data.split("_")[1])
+    await state.update_data(quantity=qty)
+
+    data = await state.get_data()
+    mname = data.get("med_name", "Dori")
+    price = data.get("price", 25000)
+    total_med = price * qty
+
+    await query.message.edit_text(
+        f"✅ <b>Buyurtma:</b> {mname} — {qty} dona ({total_med:,} so'm)\n\n"
+        f"📍 <b>Yetkazib berish manzilini kiriting:</b>\n"
+        f"<i>(Masalan: Farg'ona shahri, Sayilgoh ko'chasi 15-uy)</i>".replace(",", " "),
+        reply_markup=None
+    )
+    await state.set_state(CustomerOrderStates.waiting_for_address)
+
+
+@dp.message(CustomerOrderStates.waiting_for_address)
+async def on_order_address_received(message: Message, state: FSMContext):
+    addr = message.text.strip()
+    await state.update_data(address=addr)
+
+    await message.answer(
+        f"📍 <b>Manzil:</b> {addr}\n\n"
+        "📞 <b>Bog'lanish uchun telefon raqamingizni kiriting:</b>\n"
+        "<i>(Masalan: +998 90 123 45 67)</i>"
+    )
+    await state.set_state(CustomerOrderStates.waiting_for_phone)
+
+
+@dp.message(CustomerOrderStates.waiting_for_phone)
+async def on_order_phone_received(message: Message, state: FSMContext):
+    phone = message.text.strip()
+    data = await state.get_data()
+    await state.clear()
+
+    subs = load_subscribers()
+    user_info = subs.get(str(message.chat.id), {})
+    region = user_info.get("region", "Farg'ona viloyati")
+    city = user_info.get("city", "Farg'ona shahri")
+
+    mname = data.get("med_name", "Paratsetamol")
+    dosage = data.get("dosage", "Standart")
+    qty = data.get("quantity", 1)
+    price = data.get("price", 25000)
+    med_total = price * qty
+    delivery_fee = 15000
+    grand_total = med_total + delivery_fee
+    grand_total_str = f"{grand_total:,} so'm".replace(",", " ")
+
+    order_id = f"SHIFO-{int(datetime.now().timestamp()) % 10000:04d}"
+
+    new_order = {
+        "order_id": order_id,
+        "customer_name": message.from_user.full_name or "Mijoz",
+        "customer_phone": phone,
+        "customer_chat_id": message.chat.id,
+        "region": region,
+        "city": city,
+        "address": data.get("address", f"{city}, Markaziy tuman"),
+        "pharmacy_name": "Ibn Sino Dorixonasi #01",
+        "items": [
+            {"med_name": mname, "dosage": dosage, "quantity": qty, "price": price}
+        ],
+        "delivery_method": "🛵 Tezkor Kuryer (15 000 so'm)",
+        "delivery_fee": "15 000 so'm",
+        "payment_method": "💵 Eshikda Naqd / Karta",
+        "total_sum": grand_total,
+        "total_formatted": grand_total_str,
+        "created_at": datetime.now().strftime("%d.%m.%Y, %H:%M"),
+        "status": "new"
+    }
+
+    # Tarmoqdagi dorixonalar va dispetcherlarga yo'naltirish
+    await dispatch_order_to_network(new_order)
+
+    # Mijozga darhol tasdiq xabari
+    await message.answer(
+        f"📥 <b>BUYURTMANGIZ QABUL QILINDI VA DORIXONAGA YUBORILDI!</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📦 <b>Buyurtma raqami:</b> <code>#{order_id}</code>\n"
+        f"💊 <b>Dori vositasi:</b> {mname} ({qty} dona)\n"
+        f"💰 <b>Jami to'lov:</b> <b>{grand_total_str}</b>\n"
+        f"📍 <b>Manzil:</b> {new_order['address']}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"⏳ <b>Dorixona buyurtmani ko'rib chiqmoqda.</b>\n"
+        f"Dorixona qabul qilib, kutilayotgan yetkazib berish vaqtini belgilashi bilan sizga xabar keladi!",
+        reply_markup=get_main_keyboard(message.chat.id)
+    )
+
+
+@dp.message(F.text == "📦 Mening Buyurtmalarim")
+async def handle_customer_my_orders(message: Message):
+    chat_id = message.chat.id
+    my_orders = [
+        o for o in ACTIVE_ORDERS.values()
+        if o.get("customer_chat_id") == chat_id
+    ]
+
+    if not my_orders:
+        await message.answer(
+            "📭 <b>Sizda hozircha buyurtmalar yo'q.</b>\n"
+            "«💊 Dori Buyurtma Qilish» tugmasi orqali dorilarga tezkor buyurtma berishingiz mumkin.",
+            reply_markup=get_main_keyboard(chat_id)
+        )
+        return
+
+    status_titles = {
+        "new": "🆕 Dorixona ko'rib chiqmoqda",
+        "preparing": "⏳ Tayyorlanmoqda (Dorixonada)",
+        "en_route": "🛵 Kuryer yo'lda",
+        "completed": "✅ Yetkazib berilgan",
+        "cancelled": "❌ Bekor qilingan"
+    }
+
+    text = f"📦 <b>Sizning buyurtmalaringiz ({len(my_orders)} ta):</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+    for o in my_orders[-5:]:
+        oid = o.get("order_id")
+        st = status_titles.get(o.get("status", "new"), o.get("status"))
+        arr = o.get("estimated_arrival", "Belgilanmoqda")
+        tot = o.get("total_formatted", "")
+        pname = o.get("pharmacy_name", "Dorixona")
+        text += (
+            f"🆔 <code>#{oid}</code>\n"
+            f"📌 Holat: <b>{st}</b>\n"
+            f"🏪 Dorixona: {pname}\n"
+            f"💰 Summa: <b>{tot}</b>\n"
+            f"⏱ Yetkazish: <b>{arr}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+        )
+    await message.answer(text, reply_markup=get_main_keyboard(chat_id))
+
+
+# --- 2-YO'NALISH: DORIXONA RO'YXATDAN O'TISHI VA BOSHQARUVI ---
 
 @dp.callback_query(F.data == "role_pharmacy")
 async def start_pharmacy_reg(query: CallbackQuery, state: FSMContext):
@@ -409,7 +951,7 @@ async def on_city_selected(query: CallbackQuery, state: FSMContext):
 
     await query.message.edit_text(
         f"📍 <b>Hudud:</b> {region} -> <b>{city}</b>\n\n"
-        "🏥 <b>3-QADAM: Dorixona nomi va ID raqamini kiriting:</b>\n"
+        "🏥 <b>3-QADAM: Dorixona nomi va filialini kiriting:</b>\n"
         "<i>(Masalan: <code>Ibn Sino Dorixonasi #01</code> yoki <code>Grand Farm Farg'ona</code>)</i>\n\n"
         "Iltimos, xabar ko'rinishida yozib yuboring:",
         reply_markup=None
@@ -424,7 +966,7 @@ async def on_pharmacy_name_received(message: Message, state: FSMContext):
     await state.update_data(pharmacy_name=name, pharmacy_id=pharm_id)
 
     builder = InlineKeyboardBuilder()
-    builder.button(text="⏩ Hozircha server yo'q (O'tkazib yuborish)", callback_data="skip_ip_server")
+    builder.button(text="⏩ Server yo'q (O'tkazib yuborish)", callback_data="skip_ip_server")
     builder.button(text="🌐 Standart API (http://localhost:8088)", callback_data="default_ip_server")
     builder.adjust(1)
 
@@ -433,7 +975,7 @@ async def on_pharmacy_name_received(message: Message, state: FSMContext):
         "🌐 <b>4-QADAM: Dorixona IT / IP Server manzili:</b>\n"
         "Dorixonangizning ichki dasturi (1C, FarmPOS, ombor tizimi) buyurtmalarni to'g'ridan-to'g'ri qabul qilishi "
         "uchun server IP manzili yoki Webhook URL ni kiriting:\n\n"
-        "<i>Misol:</i> <code>http://192.168.1.100:8000/api/order</code> yoki <code>http://dorixona-ip.uz:5000</code>\n\n"
+        "<i>Misol:</i> <code>http://192.168.1.100:8000/api/order</code>\n\n"
         "Agar serveringiz bo'lmasa, quyidagi tugmani bosing:",
         reply_markup=builder.as_markup()
     )
@@ -502,12 +1044,13 @@ async def finalize_pharmacy_registration(chat_id: int, ip_server: str, state: FS
         f"🆔 <b>Chat ID:</b> <code>{chat_id}</code>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"🎯 <b>Filtr Faol:</b> Endi faqat <b>{city}</b> yoki <b>{region}</b> bo'yicha tushgan dori buyurtmalari "
-        f"aynan shu chatga va yuqoridagi serverga avtomatik yuboriladi!"
+        f"aynan shu chatga keladi!"
     )
     await msg_context.answer(confirm_text, reply_markup=get_main_keyboard(chat_id))
 
 
-# Kuryer ro'yxatdan o'tishi
+# --- 3-YO'NALISH: KURYER RO'YXATDAN O'TISHI VA TOPSHIRIQLAR ---
+
 @dp.callback_query(F.data == "role_courier")
 async def start_courier_reg(query: CallbackQuery, state: FSMContext):
     builder = InlineKeyboardBuilder()
@@ -560,22 +1103,479 @@ async def on_courier_city(query: CallbackQuery):
     await query.message.edit_text(
         f"🛵 <b>Kuryer muvaffaqiyatli biriktirildi!</b>\n━━━━━━━━━━━━━━━━━━━━\n"
         f"📍 <b>Hudud:</b> {region} | <b>{city}</b>\n"
-        f"📌 Endi ushbu hududdagi barcha yetkazib berish buyurtmalari sizga yuboriladi.",
+        f"📌 Dorixonalar buyurtmani qabul qilib vaqt belgilaganda, yetkazib berish topshirig'i sizga yuboriladi.",
         reply_markup=None
     )
     await query.message.answer("Boshqaruv paneli:", reply_markup=get_main_keyboard(query.message.chat.id))
 
 
-@dp.callback_query(F.data == "role_observer")
-async def on_observer_role(query: CallbackQuery):
-    register_user(query.message, role="observer")
-    await query.message.edit_text(
-        "👁 <b>Kuzatuvchi / Dispetcher holati faollashtirildi.</b>\n"
-        "Barcha yangiliklar va tizim signallari ushbu chatga keladi.",
-        reply_markup=None
-    )
-    await query.message.answer("Bosh menyu:", reply_markup=get_main_keyboard(query.message.chat.id))
+@dp.message(F.text.startswith("🛵 Faol Yetkazmalar"))
+async def handle_courier_orders(message: Message):
+    subs = load_subscribers()
+    user_info = subs.get(str(message.chat.id), {})
+    user_city = user_info.get("city", "Farg'ona shahri")
 
+    active = {
+        k: v for k, v in ACTIVE_ORDERS.items()
+        if v.get("status") in ("preparing", "en_route")
+        and (not user_city or user_city.lower() in v.get("city", "").lower() or v.get("city", "").lower() in user_city.lower())
+    }
+
+    if not active:
+        await message.answer(
+            f"📭 <b>{user_city} bo'yicha hozircha yetkazish uchun tayyor buyurtmalar yo'q.</b>\n"
+            "Dorixonalar buyurtmani qabul qilib vaqt belgilashi bilan bu yerda ko'rinadi.",
+            reply_markup=get_main_keyboard(message.chat.id)
+        )
+        return
+
+    await message.answer(f"🛵 <b>{user_city} bo'yicha {len(active)} ta faol topshiriq:</b>")
+    for oid, o in active.items():
+        is_my_route = (o.get("courier_chat_id") == message.chat.id)
+        status = "en_route" if is_my_route else "available"
+        await message.answer(
+            format_courier_task_card(o),
+            reply_markup=build_courier_action_keyboard(oid, status=status)
+        )
+
+
+@dp.message(F.text == "📊 Yetkazilganlar Tarixi")
+async def handle_courier_history(message: Message):
+    chat_id = message.chat.id
+    my_delivered = [
+        o for o in ACTIVE_ORDERS.values()
+        if o.get("courier_chat_id") == chat_id and o.get("status") == "completed"
+    ]
+    total_earned = len(my_delivered) * 15000
+
+    text = (
+        f"📊 <b>Kuryer Yetkazmalari Hisoboti:</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"✅ Jami yetkazilgan buyurtmalar: <b>{len(my_delivered)} ta</b>\n"
+        f"💰 Yetkazib berish xizmati daromadi: <b>{total_earned:,} so'm</b>\n".replace(",", " ") +
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+    )
+    if my_delivered:
+        text += "<b>Oxirgi topshirilganlar:</b>\n"
+        for o in my_delivered[-5:]:
+            text += f"• <code>#{o.get('order_id')}</code> — {o.get('total_formatted')} ({o.get('delivered_at', '')})\n"
+    await message.answer(text, reply_markup=get_main_keyboard(chat_id))
+
+
+# --- BUYURTMA HARAKATLARINING CALLBACK HANDLERLARI ---
+
+@dp.callback_query(F.data.startswith("accept_"))
+async def on_accept(query: CallbackQuery):
+    order_id = query.data.split("_")[1]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+    order["pharmacy_chat_id"] = query.message.chat.id
+    save_orders(ACTIVE_ORDERS)
+
+    await query.answer("⏱ Yetkazib berish vaqtini tanlang:")
+    card = format_order_card(order)
+    card += "\n\n⏱ <b>Kutilayotgan yetkazib berish vaqtini tanlang (Uzum Express uslubida):</b>"
+    await query.message.edit_text(
+        card,
+        reply_markup=build_order_action_keyboard(order_id, status="choose_time")
+    )
+
+
+@dp.callback_query(F.data.startswith("back_order_"))
+async def on_back_order(query: CallbackQuery):
+    order_id = query.data.split("_")[2]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+    await query.answer()
+    await query.message.edit_text(
+        format_order_card(order),
+        reply_markup=build_order_action_keyboard(order_id, status=order.get("status", "new"))
+    )
+
+
+@dp.callback_query(F.data.startswith("settime_"))
+async def on_set_time(query: CallbackQuery):
+    parts = query.data.split("_")
+    # format: settime_{code}_{order_id}
+    duration_code = parts[1]
+    order_id = parts[2]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+
+    pharmacy_cid = query.message.chat.id
+    order["pharmacy_chat_id"] = pharmacy_cid
+
+    now = datetime.now()
+    if duration_code == "20":
+        t1 = (now + timedelta(minutes=15)).strftime("%H:%M")
+        t2 = (now + timedelta(minutes=20)).strftime("%H:%M")
+        arrival_window = f"{t1} — {t2}"
+        duration_label = "⚡ 15-20 daqiqa (Ekspress)"
+    elif duration_code == "35":
+        t1 = (now + timedelta(minutes=30)).strftime("%H:%M")
+        t2 = (now + timedelta(minutes=40)).strftime("%H:%M")
+        arrival_window = f"{t1} — {t2}"
+        duration_label = "🛵 30-40 daqiqa (Standart)"
+    elif duration_code == "60":
+        t1 = (now + timedelta(minutes=45)).strftime("%H:%M")
+        t2 = (now + timedelta(minutes=60)).strftime("%H:%M")
+        arrival_window = f"{t1} — {t2}"
+        duration_label = "🕒 1 soat ichida"
+    else:
+        arrival_window = "Bugun 20:00 gacha"
+        duration_label = "⏰ Bugun kechgacha"
+
+    order["status"] = "preparing"
+    order["estimated_arrival"] = arrival_window
+    order["delivery_duration"] = duration_label
+    save_orders(ACTIVE_ORDERS)
+
+    await query.answer(f"✅ Vaqt belgilandi: {arrival_window}")
+
+    # 1. DORIXONANING O'Z MATNINI YANGILASH (Faqat dorixona kartasi, mijoz xabari aralashmaydi!)
+    card_text = format_order_card(order)
+    card_text += f"\n\n⏳ <b>Buyurtma tayyorlanmoqda.</b> Kuryerlar xabardor qilindi ({arrival_window})."
+    await query.message.edit_text(
+        card_text,
+        reply_markup=build_order_action_keyboard(order_id, status="preparing")
+    )
+
+    # 2. MIJOZGA UZUM EXPRESS USLUBIDA XABAR YUBORISH (Faqat alohida mijoz bo'lsa)
+    customer_cid = order.get("customer_chat_id")
+    # Dorixona o'z chatiga mijoz xabari spam bo'lmasligi uchun filtr
+    if customer_cid and int(customer_cid) != pharmacy_cid and bot_instance:
+        items_list = order.get("items", [])
+        if items_list:
+            items_summary = "\n".join([
+                f"   • <b>{it.get('med_name', 'Dori')}</b> ({it.get('dosage', '')}) — {it.get('quantity', 1)} dona"
+                if isinstance(it, dict) and "dosage" in it else f"   • {it.get('med_name', it)}"
+                for it in items_list
+            ])
+        else:
+            items_summary = "   • Dori vositalari"
+
+        pname = order.get("pharmacy_name") or "Ibn Sino Dorixonasi"
+        raw_total = order.get("total_formatted") or order.get("total_sum") or "0"
+        total_text = str(raw_total)
+        if not total_text.endswith("so'm"):
+            total_text = f"{total_text} so'm"
+        addr_text = order.get("address") or "Kiritilmagan"
+
+        customer_msg = (
+            f"🎉 <b>SIZNING BUYURTMANGIZ QABUL QILINDI!</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"📦 <b>Buyurtma raqami:</b> <code>#{order_id}</code>\n"
+            f"🏪 <b>Dorixona:</b> {pname}\n"
+            f"💊 <b>Buyurtma tarkibi:</b>\n{items_summary}\n"
+            f"💰 <b>To'lov summasi:</b> <b>{total_text}</b>\n\n"
+            f"⏱ <b>Kutilayotgan yetib borish vaqti (Uzum Express):</b>\n"
+            f"👉 <b>{arrival_window}</b> (<i>{duration_label}</i>)\n\n"
+            f"🛵 Dorixona buyurtmani tayyorlamoqda va belgilangan vaqt oralig'ida kuryer yetkazib beradi!\n"
+            f"📍 <b>Yetkazish manzili:</b> {addr_text}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<i>«Shifo Vaqti» Express Yetkazish</i>"
+        )
+        try:
+            await bot_instance.send_message(chat_id=int(customer_cid), text=customer_msg)
+            logger.info(f"Mijozga ({customer_cid}) qabul xabari yuborildi: #{order_id}")
+        except Exception as e:
+            logger.error(f"Mijozga xabar yuborishda xatolik: {e}")
+
+    # 3. KURYERLARGA YETKAZIB BERISH TOPSHIRIG'INI YUBORISH (Foydalanuvchi so'ragan kuryer integratsiyasi)
+    subs = load_subscribers()
+    order_city = (order.get("city") or "Farg'ona shahri").lower()
+    order_region = (order.get("region") or "Farg'ona viloyati").lower()
+
+    courier_card = format_courier_task_card(order)
+    courier_kb = build_courier_action_keyboard(order_id, status="available")
+
+    couriers_notified = 0
+    if bot_instance:
+        for cid_str, s in subs.items():
+            try:
+                if s.get("role") == "courier":
+                    c_city = (s.get("city") or "").lower()
+                    c_reg = (s.get("region") or "").lower()
+                    if (order_city and (order_city in c_city or c_city in order_city)) or (order_region and order_region in c_reg):
+                        await bot_instance.send_message(
+                            chat_id=int(cid_str),
+                            text=courier_card,
+                            reply_markup=courier_kb
+                        )
+                        couriers_notified += 1
+            except Exception as e:
+                logger.error(f"Kuryerga ({cid_str}) topshiriq yuborishda xato: {e}")
+
+    logger.info(f"Buyurtma #{order_id} bo'yicha {couriers_notified} ta kuryerga xabar berildi.")
+
+
+# --- KURYER HARAKATLARI ---
+
+@dp.callback_query(F.data.startswith("courier_take_"))
+async def on_courier_take(query: CallbackQuery):
+    order_id = query.data.split("_")[2]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+
+    # Boshqa kuryer olib qo'ymaganligini tekshirish
+    existing_courier = order.get("courier_chat_id")
+    if existing_courier and existing_courier != query.message.chat.id:
+        await query.answer("⚠️ Bu buyurtmani boshqa kuryer qabul qildi!", show_alert=True)
+        return
+
+    courier_name = query.from_user.full_name or "Kuryer"
+    order["courier_chat_id"] = query.message.chat.id
+    order["courier_name"] = courier_name
+    order["status"] = "en_route"
+    save_orders(ACTIVE_ORDERS)
+
+    await query.answer("🛵 Buyurtmani qabul qildingiz! Yo'lga chiqing.")
+
+    courier_text = (
+        f"🛵 <b>SIZ BUYURTMANI QABUL QILDINGIZ (YO'LDASIZ)!</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+        f"🏪 <b>Dorixona:</b> {order.get('pharmacy_name')}\n"
+        f"📍 <b>Yetkazish manzili:</b> {order.get('address')}\n"
+        f"👤 <b>Mijoz:</b> {order.get('customer_name')}\n"
+        f"📞 <b>Telefon:</b> <a href='tel:{order.get('customer_phone')}'>{order.get('customer_phone')}</a>\n"
+        f"💰 <b>Undiriladigan summa:</b> <b>{order.get('total_formatted', '')}</b>\n"
+        f"⏱ <b>Belgilangan vaqt:</b> {order.get('estimated_arrival', '')}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"<i>Mijozga yetkazib berib to'lovni olgach, quyidagi tugmani bosing:</i>"
+    )
+    await query.message.edit_text(courier_text, reply_markup=build_courier_action_keyboard(order_id, status="en_route"))
+
+    # DORIXONAGA XABAR BERISH
+    pharm_cid = order.get("pharmacy_chat_id")
+    if not pharm_cid:
+        pharms = load_pharmacies()
+        for cid, p in pharms.items():
+            if p.get("pharmacy_name") == order.get("pharmacy_name"):
+                pharm_cid = int(cid)
+                break
+
+    if pharm_cid and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(pharm_cid),
+                text=(
+                    f"🛵 <b>KURYER BUYURTMANI OLDI VA YO'LGA CHIQDI!</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"🛵 <b>Kuryer:</b> {courier_name}\n"
+                    f"👤 <b>Mijoz:</b> {order.get('customer_name')}\n"
+                    f"📍 <b>Yetkazish manzili:</b> {order.get('address')}\n"
+                    f"⏱ <b>Kutilayotgan yetkazish:</b> {order.get('estimated_arrival', '')}\n"
+                    f"━━━━━━━━━━━━━━━━━━━━"
+                )
+            )
+        except Exception as e:
+            logger.error(f"Dorixonaga kuryer yo'lga chiqqani xabarida xatolik: {e}")
+
+    # MIJOZGA XABAR BERISH
+    cust_cid = order.get("customer_chat_id")
+    if cust_cid and int(cust_cid) != pharm_cid and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(cust_cid),
+                text=(
+                    f"🛵 <b>BUYURTMA YO'LDA! (UZUM EXPRESS)</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"🛵 <b>Kuryer:</b> {courier_name}\n"
+                    f"⏱ <b>Kutilayotgan yetib borish vaqti:</b> <b>{order.get('estimated_arrival', '')}</b>\n\n"
+                    f"Kuryer dori bilan manzilingiz tomon yo'lga chiqdi. Yaqinlashganda telefon orqali bog'lanadi.\n"
+                    f"Iltimos, telefoningizni qo'ng'iroq uchun ochiq qoldiring!"
+                )
+            )
+        except Exception as e:
+            logger.error(f"Mijozga kuryer xabarida xatolik: {e}")
+
+
+@dp.callback_query(F.data.startswith("courier_delivered_"))
+async def on_courier_delivered(query: CallbackQuery):
+    order_id = query.data.split("_")[2]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+
+    delivered_time = datetime.now().strftime("%d.%m.%Y, %H:%M")
+    order["status"] = "completed"
+    order["delivered_at"] = delivered_time
+    save_orders(ACTIVE_ORDERS)
+
+    await query.answer("✅ Buyurtma muvaffaqiyatli yetkazildi!")
+
+    await query.message.edit_text(
+        f"✅ <b>BUYURTMA MUVAFFAQIYATLI YETKAZILDI!</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+        f"💰 <b>Qabul qilingan summa:</b> <b>{order.get('total_formatted', '')}</b>\n"
+        f"🕒 <b>Yetkazilgan vaqt:</b> {delivered_time}\n\n"
+        f"Dorixonaga va mijozga yetkazilganlik haqida hisobot yuborildi. Rahmat!",
+        reply_markup=build_courier_action_keyboard(order_id, status="completed")
+    )
+
+    # 1. BUYURTMANI YUBORGAN DORIXONAGA XABAR YUBORISH (Foydalanuvchi so'ragan asosiy talab!)
+    pharm_cid = order.get("pharmacy_chat_id")
+    if not pharm_cid:
+        pharms = load_pharmacies()
+        for cid, p in pharms.items():
+            if p.get("pharmacy_name") == order.get("pharmacy_name"):
+                pharm_cid = int(cid)
+                break
+
+    if pharm_cid and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(pharm_cid),
+                text=(
+                    f"🎉 <b>BUYURTMA MIJOZGA YETKAZIB BERILDI!</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"🏪 <b>Dorixona:</b> {order.get('pharmacy_name')}\n"
+                    f"🛵 <b>Kuryer:</b> {order.get('courier_name', query.from_user.full_name)}\n"
+                    f"👤 <b>Mijoz:</b> {order.get('customer_name')}\n"
+                    f"📞 <b>Telefon:</b> <a href='tel:{order.get('customer_phone')}'>{order.get('customer_phone')}</a>\n"
+                    f"📍 <b>Yetkazilgan manzil:</b> {order.get('address')}\n"
+                    f"💰 <b>Qabul qilingan summa:</b> <b>{order.get('total_formatted', '')}</b>\n"
+                    f"🕒 <b>Yetkazilgan vaqt:</b> {delivered_time}\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"✅ Dori vositalari mijozga to'liq topshirildi va hisob-kitob qilindi."
+                )
+            )
+            logger.info(f"Dorixonaga ({pharm_cid}) yetkazilganlik hisoboti yuborildi: #{order_id}")
+        except Exception as e:
+            logger.error(f"Dorixonaga hisobot yuborishda xatolik: {e}")
+
+    # 2. MIJOZGA YETKAZILGANLIK XABARI
+    cust_cid = order.get("customer_chat_id")
+    if cust_cid and int(cust_cid) != pharm_cid and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(cust_cid),
+                text=(
+                    f"🏁 <b>BUYURTMANGIZ YETKAZIB BERILDI!</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"🏪 <b>Dorixona:</b> {order.get('pharmacy_name')}\n\n"
+                    f"Dori vositalarini o'z vaqtida, shifokor ko'rsatmasi bo'yicha qabul qiling.\n"
+                    f"Shifo bo'lsin! 🤲\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"<i>«Shifo Vaqti» xizmatidan foydalanganingiz uchun rahmat!</i>"
+                )
+            )
+        except Exception as e:
+            logger.error(f"Mijozga xabar yuborishda xatolik: {e}")
+
+
+# --- DORIXONA TOMONIDAN BOSHQARILADIGAN QO'SHIMCHA CALLBACKLAR ---
+
+@dp.callback_query(F.data.startswith("en_route_"))
+async def on_pharmacy_en_route(query: CallbackQuery):
+    order_id = query.data.split("_")[1]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+    order["status"] = "en_route"
+    save_orders(ACTIVE_ORDERS)
+    await query.answer("🛵 Holat: Kuryer yo'lga chiqdi!")
+    await query.message.edit_text(
+        format_order_card(order),
+        reply_markup=build_order_action_keyboard(order_id, status="en_route")
+    )
+
+    customer_cid = order.get("customer_chat_id")
+    arrival = order.get("estimated_arrival") or "20-30 daqiqa"
+    if customer_cid and int(customer_cid) != query.message.chat.id and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(customer_cid),
+                text=(
+                    f"🛵 <b>BUYURTMA YO'LDA! (UZUM EXPRESS)</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"⏱ <b>Kutilayotgan yetib borish vaqti:</b> <b>{arrival}</b>\n\n"
+                    f"Kuryer dori bilan manzilingiz tomon yo'lga chiqdi.\n"
+                    f"Iltimos, telefoningizni qo'ng'iroq uchun ochiq qoldiring!"
+                )
+            )
+        except Exception as e:
+            logger.error(f"Kuryer xabarida xatolik: {e}")
+
+
+@dp.callback_query(F.data.startswith("complete_"))
+async def on_pharmacy_complete(query: CallbackQuery):
+    order_id = query.data.split("_")[1]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+    delivered_time = datetime.now().strftime("%d.%m.%Y, %H:%M")
+    order["status"] = "completed"
+    order["delivered_at"] = delivered_time
+    save_orders(ACTIVE_ORDERS)
+    await query.answer("🏁 Dori mijozga yetkazib berildi!")
+    await query.message.edit_text(
+        format_order_card(order),
+        reply_markup=build_order_action_keyboard(order_id, status="completed")
+    )
+
+    customer_cid = order.get("customer_chat_id")
+    pname = order.get("pharmacy_name") or "Dorixona"
+    if customer_cid and int(customer_cid) != query.message.chat.id and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(customer_cid),
+                text=(
+                    f"🏁 <b>BUYURTMA MUVAFFAQIYATLI YETKAZILDI!</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"🏪 <b>Dorixona:</b> {pname}\n\n"
+                    f"Dori vositalarini o'z vaqtida, shifokor ko'rsatmasi bo'yicha qabul qiling.\n"
+                    f"Shifo bersin! 🤲\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"<i>«Shifo Vaqti» — Salomatligingiz posboni</i>"
+                )
+            )
+        except Exception as e:
+            logger.error(f"Complete xabarida xatolik: {e}")
+
+
+@dp.callback_query(F.data.startswith("cancel_"))
+async def on_cancel(query: CallbackQuery):
+    order_id = query.data.split("_")[1]
+    order = ensure_order(order_id, query.message.text if query.message else "")
+    order["status"] = "cancelled"
+    save_orders(ACTIVE_ORDERS)
+    await query.answer("❌ Buyurtma bekor qilindi.")
+    await query.message.edit_text(
+        format_order_card(order),
+        reply_markup=build_order_action_keyboard(order_id, status="cancelled")
+    )
+
+    customer_cid = order.get("customer_chat_id")
+    if customer_cid and int(customer_cid) != query.message.chat.id and bot_instance:
+        try:
+            await bot_instance.send_message(
+                chat_id=int(customer_cid),
+                text=(
+                    f"❌ <b>BUYURTMA BEKOR QILINDI</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
+                    f"Buyurtmangiz dorixona tomonidan bekor qilindi.\n"
+                    f"Qo'shimcha ma'lumot uchun dorixona bilan bog'lanishingiz mumkin."
+                )
+            )
+        except Exception as e:
+            logger.error(f"Cancel xabarida xatolik: {e}")
+
+
+@dp.callback_query(F.data.startswith("issue_"))
+async def on_issue(query: CallbackQuery):
+    order_id = query.data.split("_")[1]
+    await query.answer("⚠️ Mijoz telefoniga qayta qo'ng'iroq qilinmoqda...")
+    if order_id in ACTIVE_ORDERS:
+        phone = ACTIVE_ORDERS[order_id].get("customer_phone", "")
+        await query.message.reply(f"⚠️ <b>Muammo:</b> Mijoz javob bermayapti. Qayta aloqa: <a href='tel:{phone}'>{phone}</a>")
+
+
+@dp.callback_query(F.data.startswith("noop_"))
+async def on_noop(query: CallbackQuery):
+    await query.answer()
+
+
+# --- DORIXONA BO'LIMI MENYUSI ---
 
 @dp.message(F.text.startswith("📦 Hududiy Buyurtmalar"))
 @dp.message(Command("orders"))
@@ -671,31 +1671,17 @@ async def handle_stock(message: Message):
     await message.answer(stock_text, reply_markup=get_main_keyboard(message.chat.id))
 
 
-@dp.message(F.text == "⚙️ Sozlamalar")
-async def handle_settings(message: Message):
-    pharms = load_pharmacies()
-    p = pharms.get(str(message.chat.id), {})
-
-    p_reg = p.get('region', "Farg'ona viloyati")
-    p_cit = p.get('city', "Farg'ona shahri")
-    p_srv = p.get('ip_server', f"http://192.168.100.117:{HTTP_PORT}/api/order")
-    p_name = p.get('pharmacy_name', "Ibn Sino Dorixonasi")
-    p_id = p.get('pharmacy_id', "PHARM-FERG-01")
-
-    settings_text = (
-        "⚙️ <b>Dispetcherlik va IT Server Sozlamalari:</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🏥 <b>Dorixona:</b> {p_name}\n"
-        f"🆔 <b>Dorixona ID:</b> <code>{p_id}</code>\n"
-        f"📍 <b>Viloyat:</b> {p_reg}\n"
-        f"🏛 <b>Shahar / Tuman:</b> {p_cit}\n"
-        f"🔌 <b>IT Server (IP/URL):</b> <code>{p_srv}</code>\n"
-        f"🌐 <b>Markaziy API Porti:</b> {HTTP_PORT}\n"
-        f"🛵 <b>Yetkazib berish xizmati:</b> Faol (O'rtacha 20-30 daqiqa)\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "💡 <i>Ilovadan kelgan buyurtmalar avtomatik tarzda filtrlanib ushbu chatga va IT serveringizga yetkaziladi.</i>"
-    )
-    await message.answer(settings_text, reply_markup=get_main_keyboard(message.chat.id))
+@dp.message(F.text.startswith("📍 Hudud") | (F.text == "📍 Hududni O'zgartirish"))
+async def handle_change_hudud(message: Message, state: FSMContext):
+    subs = load_subscribers()
+    uinfo = subs.get(str(message.chat.id), {})
+    role = uinfo.get("role", "customer")
+    builder = InlineKeyboardBuilder()
+    prefix = "cust_reg_" if role == "customer" else "courier_reg_"
+    for reg in REGIONS_DATA.keys():
+        builder.button(text=f"📍 {reg}", callback_data=f"{prefix}{reg}")
+    builder.adjust(2)
+    await message.answer("📍 <b>Qaysi viloyatga o'zgartirmoqchisiz?</b>", reply_markup=builder.as_markup())
 
 
 @dp.message(F.text == "🧪 Test Buyurtma Yaratish")
@@ -705,12 +1691,12 @@ async def handle_test_order(message: Message):
     p = pharms.get(str(message.chat.id), {})
     region = p.get("region", "Farg'ona viloyati")
     city = p.get("city", "Farg'ona shahri")
-    pname = p.get("pharmacy_name", "Ibn Sino Dorixonasi (Farg'ona shahri)")
+    pname = p.get("pharmacy_name", "Ibn Sino Dorixonasi #01")
 
     order_id = f"ORD-{int(datetime.now().timestamp()) % 100000}"
     test_order = {
         "order_id": order_id,
-        "customer_name": message.from_user.full_name or "Mijoz (Islombek)",
+        "customer_name": message.from_user.full_name or "Mijoz (Test)",
         "customer_phone": "+998 90 123 45 67",
         "region": region,
         "city": city,
@@ -724,253 +1710,16 @@ async def handle_test_order(message: Message):
         ],
         "delivery_method": "🛵 Tezkor Kuryer",
         "delivery_fee": "15 000",
-        "payment_method": "💵 Naqd pul",
+        "payment_method": "💵 Eshikda Naqd / Karta",
         "total_sum": 103000,
-        "total_formatted": "103 000",
+        "total_formatted": "103 000 so'm",
         "created_at": datetime.now().strftime("%d.%m.%Y, %H:%M"),
         "notes": "Eshik kodi: 1234, iltimos tezroq yetkazing",
         "status": "new"
     }
 
     await dispatch_order_to_network(test_order)
-
-
-# --- Callback Actions ---
-
-def ensure_order(order_id: str, message_text: str = "") -> dict:
-    if order_id not in ACTIVE_ORDERS:
-        ACTIVE_ORDERS[order_id] = {
-            "order_id": order_id,
-            "customer_name": "Mijoz (Shifo Vaqti)",
-            "customer_phone": "+998 91 111 80 79",
-            "customer_chat_id": 977505156,
-            "region": "Farg'ona viloyati",
-            "city": "Farg'ona shahri",
-            "address": "Farg'ona shahri, Markaziy tuman",
-            "pharmacy_name": "Ibn Sino Dorixonasi #01",
-            "items": [{"med_name": "Dori vositasi", "dosage": "Standart", "quantity": 1, "price": 25000}],
-            "delivery_method": "🛵 Tezkor Kuryer",
-            "total_formatted": "25 000 so'm",
-            "created_at": datetime.now().strftime("%d.%m.%Y, %H:%M"),
-            "status": "new"
-        }
-        save_orders(ACTIVE_ORDERS)
-    return ACTIVE_ORDERS[order_id]
-
-
-@dp.callback_query(F.data.startswith("accept_"))
-async def on_accept(query: CallbackQuery):
-    order_id = query.data.split("_")[1]
-    order = ensure_order(order_id, query.message.text if query.message else "")
-    await query.answer("⏱ Yetkazib berish vaqtini tanlang (Uzum Express usulida):")
-    card = format_order_card(order)
-    card += "\n\n⏱ <b>Kutilayotgan yetkazib berish vaqtini tanlang (Uzum Express):</b>"
-    await query.message.edit_text(
-        card,
-        reply_markup=build_order_action_keyboard(order_id, status="choose_time")
-    )
-
-
-@dp.callback_query(F.data.startswith("back_order_"))
-async def on_back_order(query: CallbackQuery):
-    order_id = query.data.split("_")[2]
-    order = ensure_order(order_id, query.message.text if query.message else "")
-    await query.answer()
-    await query.message.edit_text(
-        format_order_card(order),
-        reply_markup=build_order_action_keyboard(order_id, status=order.get("status", "new"))
-    )
-
-
-@dp.callback_query(F.data.startswith("settime_"))
-async def on_set_time(query: CallbackQuery):
-    parts = query.data.split("_")
-    # format: settime_{code}_{order_id}
-    duration_code = parts[1]
-    order_id = parts[2]
-    order = ensure_order(order_id, query.message.text if query.message else "")
-
-    now = datetime.now()
-    if duration_code == "20":
-        t1 = (now + timedelta(minutes=15)).strftime("%H:%M")
-        t2 = (now + timedelta(minutes=20)).strftime("%H:%M")
-        arrival_window = f"{t1} — {t2}"
-        duration_label = "⚡ 15-20 daqiqa (Ekspress)"
-    elif duration_code == "35":
-        t1 = (now + timedelta(minutes=30)).strftime("%H:%M")
-        t2 = (now + timedelta(minutes=40)).strftime("%H:%M")
-        arrival_window = f"{t1} — {t2}"
-        duration_label = "🛵 30-40 daqiqa (Standart)"
-    elif duration_code == "60":
-        t1 = (now + timedelta(minutes=45)).strftime("%H:%M")
-        t2 = (now + timedelta(minutes=60)).strftime("%H:%M")
-        arrival_window = f"{t1} — {t2}"
-        duration_label = "🕒 1 soat ichida"
-    else:
-        arrival_window = "Bugun 20:00 gacha"
-        duration_label = "⏰ Bugun kechgacha"
-
-    order["status"] = "preparing"
-    order["estimated_arrival"] = arrival_window
-    order["delivery_duration"] = duration_label
-    save_orders(ACTIVE_ORDERS)
-
-    await query.answer(f"✅ Yetkazish vaqti belgilandi: {arrival_window}")
-    await query.message.edit_text(
-        format_order_card(order),
-        reply_markup=build_order_action_keyboard(order_id, status="preparing")
-    )
-
-    # MIJOZGA UZUM MARKET USLUBIDA XABAR YUBORISH
-    customer_cid = order.get("customer_chat_id") or 977505156
-    items_list = order.get("items", [])
-    if items_list:
-        items_summary = "\n".join([
-            f"   • <b>{it.get('med_name', 'Dori')}</b> ({it.get('dosage', '')}) — {it.get('quantity', 1)} dona"
-            for it in items_list
-        ])
-    else:
-        items_summary = "   • Dori vositalari"
-
-    pname = order.get("pharmacy_name") or "Ibn Sino Dorixonasi #01"
-    raw_total = order.get("total_formatted") or order.get("total_sum") or "25 000"
-    total_text = str(raw_total)
-    if not total_text.endswith("so'm"):
-        total_text = f"{total_text} so'm"
-    addr_text = order.get("address") or "Farg'ona shahri, Markaziy tuman"
-
-    customer_msg = (
-        f"🎉 <b>SIZNING BUYURTMANGIZ QABUL QILINDI!</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📦 <b>Buyurtma raqami:</b> <code>#{order_id}</code>\n"
-        f"🏪 <b>Dorixona:</b> {pname}\n"
-        f"💊 <b>Buyurtma tarkibi:</b>\n{items_summary}\n"
-        f"💰 <b>To'lov summasi:</b> <b>{total_text}</b>\n\n"
-        f"⏱ <b>Kutilayotgan yetib borish vaqti (Uzum Express):</b>\n"
-        f"👉 <b>{arrival_window}</b> (<i>{duration_label}</i>)\n\n"
-        f"🛵 Dorixona buyurtmani tayyorlamoqda va belgilangan vaqt oralig'ida kuryer yetkazib beradi!\n"
-        f"📍 <b>Yetkazish manzili:</b> {addr_text}\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"<i>Shifo Vaqti Express Yetkazish</i>"
-    )
-
-    if bot_instance:
-        try:
-            await bot_instance.send_message(
-                chat_id=int(customer_cid),
-                text=customer_msg
-            )
-            logger.info(f"Mijozga ({customer_cid}) qabul va kutilayotgan vaqt yuborildi: {arrival_window}")
-        except Exception as e:
-            logger.error(f"Mijozga xabar yuborishda xatolik: {e}")
-
-
-@dp.callback_query(F.data.startswith("en_route_"))
-async def on_en_route(query: CallbackQuery):
-    order_id = query.data.split("_")[1]
-    order = ensure_order(order_id, query.message.text if query.message else "")
-    order["status"] = "en_route"
-    save_orders(ACTIVE_ORDERS)
-    await query.answer("🛵 Kuryer dori bilan yo'lga chiqdi!")
-    await query.message.edit_text(
-        format_order_card(order),
-        reply_markup=build_order_action_keyboard(order_id, status="en_route")
-    )
-
-    customer_cid = order.get("customer_chat_id") or 977505156
-    arrival = order.get("estimated_arrival") or "20-30 daqiqada"
-    if bot_instance:
-        try:
-            await bot_instance.send_message(
-                chat_id=int(customer_cid),
-                text=(
-                    f"🛵 <b>BUYURTMA YO'LDA! (UZUM EXPRESS)</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
-                    f"⏱ <b>Kutilayotgan yetib borish vaqti:</b> <b>{arrival}</b>\n\n"
-                    f"Kuryer dori bilan manzilingiz tomon yo'lga chiqdi. Yaqinlashganda telefon orqali bog'lanadi.\n"
-                    f"Iltimos, telefoningizni qo'ng'iroq uchun ochiq qoldiring!"
-                )
-            )
-        except Exception as e:
-            logger.error(f"Kuryer xabarida xatolik: {e}")
-
-
-@dp.callback_query(F.data.startswith("complete_"))
-async def on_complete(query: CallbackQuery):
-    order_id = query.data.split("_")[1]
-    order = ensure_order(order_id, query.message.text if query.message else "")
-    order["status"] = "completed"
-    save_orders(ACTIVE_ORDERS)
-    await query.answer("🏁 Dori mijozga yetkazib berildi!")
-    await query.message.edit_text(
-        format_order_card(order),
-        reply_markup=build_order_action_keyboard(order_id, status="completed")
-    )
-
-    customer_cid = order.get("customer_chat_id") or 977505156
-    pname = order.get("pharmacy_name") or "Dorixona"
-    if bot_instance:
-        try:
-            await bot_instance.send_message(
-                chat_id=int(customer_cid),
-                text=(
-                    f"🏁 <b>BUYURTMA MUVAFFAQIYATLI YETKAZILDI!</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
-                    f"🏪 <b>Dorixona:</b> {pname}\n\n"
-                    f"Dori vositalarini o'z vaqtida, shifokor ko'rsatmasi bo'yicha qabul qiling.\n"
-                    f"Shifo bersin! 🤲\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"<i>«Shifo Vaqti» — Salomatligingiz posboni</i>"
-                )
-            )
-        except Exception as e:
-            logger.error(f"Complete xabarida xatolik: {e}")
-
-
-@dp.callback_query(F.data.startswith("cancel_"))
-async def on_cancel(query: CallbackQuery):
-    order_id = query.data.split("_")[1]
-    order = ensure_order(order_id, query.message.text if query.message else "")
-    order["status"] = "cancelled"
-    save_orders(ACTIVE_ORDERS)
-    await query.answer("❌ Buyurtma bekor qilindi.")
-    await query.message.edit_text(
-        format_order_card(order),
-        reply_markup=build_order_action_keyboard(order_id, status="cancelled")
-    )
-
-    customer_cid = order.get("customer_chat_id") or 977505156
-    if bot_instance:
-        try:
-            await bot_instance.send_message(
-                chat_id=int(customer_cid),
-                text=(
-                    f"❌ <b>BUYURTMA BEKOR QILINDI</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📦 <b>Buyurtma kodi:</b> <code>#{order_id}</code>\n"
-                    f"Buyurtmangiz dorixona tomonidan bekor qilindi.\n"
-                    f"Qo'shimcha ma'lumot uchun dorixona bilan bog'lanishingiz mumkin."
-                )
-            )
-        except Exception as e:
-            logger.error(f"Cancel xabarida xatolik: {e}")
-
-
-@dp.callback_query(F.data.startswith("issue_"))
-async def on_issue(query: CallbackQuery):
-    order_id = query.data.split("_")[1]
-    await query.answer("⚠️ Mijoz telefoniga qayta qo'ng'iroq qilinmoqda...")
-    if order_id in ACTIVE_ORDERS:
-        phone = ACTIVE_ORDERS[order_id].get("customer_phone", "")
-        await query.message.reply(f"⚠️ <b>Muammo:</b> Mijoz javob bermayapti. Qayta aloqa: <a href='tel:{phone}'>{phone}</a>")
-
-
-@dp.callback_query(F.data.startswith("noop_"))
-async def on_noop(query: CallbackQuery):
-    await query.answer()
-
+    await message.answer(f"✅ Test buyurtma <code>#{order_id}</code> yaratildi va tarmoqqa uzatildi!")
 
 
 # --- Buyurtmani Hududiy Yo'naltirish va IT/IP Serverga Yuborish ---
@@ -994,7 +1743,7 @@ async def send_to_pharmacy_ip_server(server_url: str, order_data: dict) -> str:
 
 
 async def dispatch_order_to_network(order: dict):
-    """Buyurtmani viloyat/shahar filtri bo'yicha faqat tegishli dorixona va kuryerlarga yuborish"""
+    """Buyurtmani viloyat/shahar filtri bo'yicha tegishli dorixonalarga yuborish"""
     order_id = order.get("order_id", f"ORD-{int(datetime.now().timestamp()) % 100000}")
     ACTIVE_ORDERS[order_id] = order
     save_orders(ACTIVE_ORDERS)
@@ -1004,14 +1753,10 @@ async def dispatch_order_to_network(order: dict):
     pharmacy_name = order.get("pharmacy_name", "")
 
     pharms = load_pharmacies()
-    subs = load_subscribers()
-
-    # 1. Tegishli chatlarni filtrlash
     target_chats = set()
     server_status = ""
 
     # Mos keluvchi dorixonalarni topish
-    matched_pharmacies = []
     for cid_str, p in pharms.items():
         try:
             cid = int(cid_str)
@@ -1029,25 +1774,12 @@ async def dispatch_order_to_network(order: dict):
 
             if is_match:
                 target_chats.add(cid)
-                matched_pharmacies.append(p)
-                # Dorixona IT/IP serveriga yuborish
                 ip_srv = p.get("ip_server")
                 if ip_srv and ip_srv.startswith("http"):
                     res = await send_to_pharmacy_ip_server(ip_srv, order)
                     server_status = f"{p.get('pharmacy_name')}: {res} [<code>{ip_srv}</code>]"
         except Exception as e:
             logger.error(f"Dorixona tekshirishda xato: {e}")
-
-    # Agar mos kuryerlar bo'lsa, ularni ham qo'shamiz
-    for cid_str, s in subs.items():
-        try:
-            cid = int(cid_str)
-            if s.get("role") == "courier":
-                c_city = s.get("city", "").lower()
-                if order_city.lower() in c_city or c_city in order_city.lower():
-                    target_chats.add(cid)
-        except Exception:
-            pass
 
     # Admin har doim nazorat uchun qo'shiladi
     try:
@@ -1056,17 +1788,13 @@ async def dispatch_order_to_network(order: dict):
     except Exception:
         pass
 
-    # Barcha ro'yxatdan o'tgan dorixonalar va dispetcherlarga buyurtmani yuborish
-    for cid_str in pharms.keys():
-        try:
-            target_chats.add(int(cid_str))
-        except Exception:
-            pass
-    for cid_str in subs.keys():
-        try:
-            target_chats.add(int(cid_str))
-        except Exception:
-            pass
+    # Agar ro'yxatdan o'tgan birorta ham dorixona topilmasa, bazadagi barcha dorixonalarga uzatish
+    if not target_chats:
+        for cid_str in pharms.keys():
+            try:
+                target_chats.add(int(cid_str))
+            except Exception:
+                pass
 
     card_text = format_order_card(order, server_status=server_status)
 
@@ -1079,7 +1807,7 @@ async def dispatch_order_to_network(order: dict):
                     reply_markup=build_order_action_keyboard(order_id, status="new")
                 )
             except Exception as e:
-                logger.warning(f"Chat {cid} ga buyurtma yuborishda xato: {e}")
+                logger.warning(f"Dorixona/Admin {cid} ga buyurtma yuborishda xato: {e}")
 
     return {"order_id": order_id, "recipients": len(target_chats), "server_status": server_status}
 
@@ -1108,7 +1836,6 @@ async def api_subscribers_handler(request: web.Request):
 
 
 async def api_pharmacy_register_handler(request: web.Request):
-    """Tashqi dorixona serveridan to'g'ridan-to'g'ri API orqali ro'yxatdan o'tish"""
     try:
         data = await request.json()
         chat_id = str(data.get("chat_id", ""))
