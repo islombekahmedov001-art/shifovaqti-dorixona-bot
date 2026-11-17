@@ -1814,6 +1814,34 @@ async def dispatch_order_to_network(order: dict):
 
 # --- Aiohttp Web Server (Mobil ilova va Tashqi tizimlar uchun API) ---
 
+
+async def api_order_status_handler(request: web.Request):
+    order_id = request.query.get("order_id") or request.match_info.get("order_id", "")
+    if not order_id:
+        return web.json_response({"success": False, "error": "order_id talab qilinadi"}, status=400)
+
+    clean_id = order_id.lstrip("#")
+    order = ACTIVE_ORDERS.get(clean_id) or ACTIVE_ORDERS.get(f"#{clean_id}")
+    if not order:
+        for oid, o in ACTIVE_ORDERS.items():
+            if clean_id.lower() in oid.lower():
+                order = o
+                break
+
+    if not order:
+        return web.json_response({"success": False, "error": "Buyurtma topilmadi"}, status=404)
+
+    return web.json_response({
+        "success": True,
+        "order_id": order.get("order_id", clean_id),
+        "status": order.get("status", "new"),
+        "estimated_arrival": order.get("estimated_arrival", ""),
+        "delivery_duration": order.get("delivery_duration", ""),
+        "pharmacy_name": order.get("pharmacy_name", ""),
+        "total_formatted": order.get("total_formatted", ""),
+        "courier_name": order.get("courier_name", "")
+    })
+
 async def api_order_handler(request: web.Request):
     try:
         data = await request.json()
@@ -1862,6 +1890,8 @@ async def api_pharmacy_register_handler(request: web.Request):
 async def start_web_server():
     app = web.Application()
     app.router.add_post("/api/order", api_order_handler)
+    app.router.add_get("/api/order/status", api_order_status_handler)
+    app.router.add_get("/api/order/{order_id}", api_order_status_handler)
     app.router.add_get("/api/subscribers", api_subscribers_handler)
     app.router.add_post("/api/pharmacy/register", api_pharmacy_register_handler)
 
