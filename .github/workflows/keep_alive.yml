@@ -1,0 +1,14 @@
+name: Render 24/7 Keep-Alive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping-render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Shifo Vaqti Cloud Server (/health)
+        run: |
+          curl -fsS --max-time 30 "https://shifovaqti-dorixona-bot.onrender.com/health" || exit 0

@@ -1954,13 +1954,26 @@ async def api_pharmacy_register_handler(request: web.Request):
         return web.json_response({"success": False, "error": str(e)}, status=400)
 
 
+async def api_health_handler(request: web.Request):
+    return web.json_response({
+        "status": "ok",
+        "service": "ShifoVaqti Cloud Bot (Dorixona + Oila)",
+        "timestamp": datetime.now().isoformat(),
+    })
+
+
 async def start_web_server():
+    from family_bot import api_family_sync_handler
+
     app = web.Application()
+    app.router.add_get("/", api_health_handler)
+    app.router.add_get("/health", api_health_handler)
     app.router.add_post("/api/order", api_order_handler)
     app.router.add_get("/api/order/status", api_order_status_handler)
     app.router.add_get("/api/order/{order_id}", api_order_status_handler)
     app.router.add_get("/api/subscribers", api_subscribers_handler)
     app.router.add_post("/api/pharmacy/register", api_pharmacy_register_handler)
+    app.router.add_post("/api/family/sync", api_family_sync_handler)
 
     runner = web.AppRunner(app)
     await runner.setup()
@@ -1971,6 +1984,7 @@ async def start_web_server():
 
 async def main():
     global bot_instance, BOT_TOKEN
+    from family_bot import run_family_bot_polling
 
     bot_instance = Bot(
         token=BOT_TOKEN,
@@ -1985,8 +1999,12 @@ async def main():
         sys.exit(1)
 
     await start_web_server()
-    logger.info("Bot polling boshlanmoqda...")
-    await dp.start_polling(bot_instance)
+    logger.info("Bot polling boshlanmoqda (Dorixona + Oila)...")
+    await asyncio.gather(
+        dp.start_polling(bot_instance),
+        run_family_bot_polling(),
+        return_exceptions=True,
+    )
 
 
 if __name__ == "__main__":
