@@ -42,6 +42,24 @@ FAMILY_BOT_TOKEN = os.getenv("FAMILY_BOT_TOKEN", DEFAULT_FAMILY_BOT_TOKEN).strip
 family_router = Router()
 _db_lock = asyncio.Lock()
 _family_bot_instance: Optional[Bot] = None
+_db_cache: Optional[Dict[str, Any]] = None
+_patient_events: Dict[str, asyncio.Event] = {}
+
+
+def _get_patient_event(code: str) -> asyncio.Event:
+    ev = _patient_events.get(code)
+    if ev is None:
+        ev = asyncio.Event()
+        _patient_events[code] = ev
+    return ev
+
+
+def _notify_patient_event(code: str) -> None:
+    if not code:
+        return
+    ev = _patient_events.get(code)
+    if ev is not None:
+        ev.set()
 
 
 def _default_db() -> Dict[str, Any]:
@@ -53,6 +71,9 @@ def _default_db() -> Dict[str, Any]:
 
 
 def load_family_db() -> Dict[str, Any]:
+    global _db_cache
+    if _db_cache is not None:
+        return _db_cache
     if os.path.exists(FAMILY_DB_FILE):
         try:
             with open(FAMILY_DB_FILE, "r", encoding="utf-8") as f:
@@ -61,13 +82,17 @@ def load_family_db() -> Dict[str, Any]:
                     data.setdefault("patients", {})
                     data.setdefault("chat_to_code", {})
                     data.setdefault("phone_to_code", {})
-                    return data
+                    _db_cache = data
+                    return _db_cache
         except Exception as e:
             logger.error(f"family_db.json o'qishda xatolik: {e}")
-    return _default_db()
+    _db_cache = _default_db()
+    return _db_cache
 
 
 def save_family_db(data: Dict[str, Any]) -> None:
+    global _db_cache
+    _db_cache = data
     tmp_file = f"{FAMILY_DB_FILE}.tmp"
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
@@ -133,16 +158,25 @@ def _resolve_patient_for_chat(db: Dict[str, Any], chat_id: str) -> Optional[Dict
 
 def _enqueue_command(patient: Dict[str, Any], cmd_type: str, chat_id: str, sender_name: str, extra: str = "") -> None:
     queue: List[Dict[str, Any]] = patient.setdefault("command_queue", [])
+    now_ms = int(time.time() * 1000)
+    # 5 soniya ichida ketma-ket ikki marta bosilgan bir xil kamera/buyruqni dublikat qilmaslik
+    if any(
+        c.get("type") == cmd_type and c.get("chat_id") == str(chat_id) and (now_ms - int(c.get("created_at", 0))) < 5000
+        for c in queue
+    ):
+        _notify_patient_event(str(patient.get("family_code", "")))
+        return
     queue.append({
         "id": uuid.uuid4().hex[:12],
         "type": cmd_type,
         "chat_id": str(chat_id),
         "sender_name": sender_name,
         "extra": extra,
-        "created_at": int(time.time() * 1000),
+        "created_at": now_ms,
     })
-    if len(queue) > 40:
-        del queue[:-40]
+    if len(queue) > 30:
+        del queue[:-30]
+    _notify_patient_event(str(patient.get("family_code", "")))
 
 
 def _link_chat_to_patient(
@@ -584,19 +618,26 @@ async def api_family_sync_handler(request: web.Request) -> web.Response:
         incoming_guardians = data.get("guardians") or []
         ack_ids = set(str(x) for x in (data.get("ack_ids") or []))
         is_emergency = bool(data.get("is_emergency_active", False))
+        wait_ms = max(0, min(int(data.get("wait_ms", 0) or 0), 22000))
 
         async with _db_lock:
             db = load_family_db()
+            is_new_patient = code not in db["patients"]
             patient = _find_or_create_patient(db, code)
-            patient["patient_name"] = patient_name
-            patient["phones"] = phones
-            patient["is_emergency_active"] = is_emergency
+            changed = is_new_patient or bool(ack_ids)
+
+            if patient.get("patient_name") != patient_name or patient.get("phones") != phones or patient.get("is_emergency_active") != is_emergency:
+                patient["patient_name"] = patient_name
+                patient["phones"] = phones
+                patient["is_emergency_active"] = is_emergency
+                changed = True
             patient["updated_at"] = time.time()
 
             for p in phones:
                 suf = _normalize_phone_suffix(p)
-                if suf:
+                if suf and db["phone_to_code"].get(suf) != code:
                     db["phone_to_code"][suf] = code
+                    changed = True
 
             # Telefondagi mavjud vasiylarni server bazasiga ham qo'shish (avto-tiklash)
             guardians_map = patient.setdefault("guardians", {})
@@ -604,7 +645,9 @@ async def api_family_sync_handler(request: web.Request) -> web.Response:
                 if isinstance(g, dict):
                     cid = str(g.get("chat_id", "")).strip()
                     if cid:
-                        db["chat_to_code"][cid] = code
+                        if db["chat_to_code"].get(cid) != code:
+                            db["chat_to_code"][cid] = code
+                            changed = True
                         if cid not in guardians_map:
                             guardians_map[cid] = {
                                 "chat_id": cid,
@@ -612,6 +655,7 @@ async def api_family_sync_handler(request: web.Request) -> web.Response:
                                 "phone": str(g.get("phone", "")).strip(),
                                 "linked_at": datetime.now().strftime("%d.%m.%Y %H:%M"),
                             }
+                            changed = True
 
             # Telemetriya (GPS / Manzil / Batareya)
             lat = data.get("lat")
@@ -619,10 +663,13 @@ async def api_family_sync_handler(request: web.Request) -> web.Response:
             address = str(data.get("address", "")).strip()
             battery = data.get("battery")
             if lat is not None and lon is not None:
+                prev_tel = patient.get("telemetry", {})
+                if prev_tel.get("lat") != lat or prev_tel.get("lon") != lon or prev_tel.get("battery") != battery or (address and prev_tel.get("address") != address):
+                    changed = True
                 patient["telemetry"] = {
                     "lat": lat,
                     "lon": lon,
-                    "address": address or patient.get("telemetry", {}).get("address", ""),
+                    "address": address or prev_tel.get("address", ""),
                     "battery": battery,
                     "updated_at": int(time.time()),
                 }
@@ -635,7 +682,26 @@ async def api_family_sync_handler(request: web.Request) -> web.Response:
 
             commands_out = list(queue)
             guardians_out = list(guardians_map.values())
-            save_family_db(db)
+            if changed:
+                save_family_db(db)
+
+        # Agar navbat bo'sh bo'lsa va long-polling so'ralgan bo'lsa — darhol kutib turamiz (tugma bosilganda <50ms uyg'onadi!)
+        if not commands_out and wait_ms > 0:
+            ev = _get_patient_event(code)
+            ev.clear()
+            # Event clear va check orasidagi poyga holatini tekshirish
+            async with _db_lock:
+                commands_out = list(load_family_db().get("patients", {}).get(code, {}).get("command_queue", []))
+            if not commands_out:
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=wait_ms / 1000.0)
+                except asyncio.TimeoutError:
+                    pass
+                async with _db_lock:
+                    db2 = load_family_db()
+                    p2 = db2.get("patients", {}).get(code, {})
+                    commands_out = list(p2.get("command_queue", []))
+                    guardians_out = list(p2.get("guardians", {}).values())
 
         return web.json_response({
             "success": True,
