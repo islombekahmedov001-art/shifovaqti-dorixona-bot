@@ -18,8 +18,8 @@ from aiohttp import web
 logger = logging.getLogger("ShifoVaqtiAIProxy")
 
 GEMINI_API_PREFIX = "https://generativelanguage.googleapis.com/v1beta/models/"
-PRIMARY_MODEL = "gemini-2.5-flash"
-FALLBACK_MODEL = "gemini-2.0-flash"
+PRIMARY_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODEL = "gemini-flash-latest"
 
 # Oddiy DDoS/spam himoyasi: bir IP dan daqiqasiga maks 45 ta so'rov
 RATE_WINDOW_SEC = 60.0
