@@ -13,5 +13,7 @@ services:
         sync: false
       - key: FAMILY_BOT_TOKEN
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       - key: ADMIN_CHAT_ID
         value: "7161842490"
