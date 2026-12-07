@@ -1966,7 +1966,7 @@ async def api_health_handler(request: web.Request):
 
 
 async def start_web_server():
-    from ai_proxy import api_ai_consult_handler, api_ai_vision_handler
+    from ai_proxy import api_ai_consult_handler, api_ai_tts_handler, api_ai_vision_handler
     from family_bot import api_family_sync_handler
 
     app = web.Application(client_max_size=10 * 1024 * 1024)
@@ -1980,8 +1980,10 @@ async def start_web_server():
     app.router.add_post("/api/family/sync", api_family_sync_handler)
     app.router.add_post("/ai/consult", api_ai_consult_handler)
     app.router.add_post("/ai/vision", api_ai_vision_handler)
+    app.router.add_post("/ai/tts", api_ai_tts_handler)
     app.router.add_post("/api/ai/consult", api_ai_consult_handler)
     app.router.add_post("/api/ai/vision", api_ai_vision_handler)
+    app.router.add_post("/api/ai/tts", api_ai_tts_handler)
 
     runner = web.AppRunner(app)
     await runner.setup()
