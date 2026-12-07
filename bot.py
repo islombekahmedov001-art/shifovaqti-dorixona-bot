@@ -1968,8 +1968,16 @@ async def api_health_handler(request: web.Request):
 async def start_web_server():
     from ai_proxy import api_ai_consult_handler, api_ai_tts_handler, api_ai_vision_handler
     from family_bot import api_family_sync_handler
+    from telegram_user_agent import (
+        api_tg_auth_logout_handler,
+        api_tg_auth_start_handler,
+        api_tg_auth_verify_handler,
+        api_tg_read_messages_handler,
+        api_tg_send_message_handler,
+        api_tg_status_handler,
+    )
 
-    app = web.Application(client_max_size=10 * 1024 * 1024)
+    app = web.Application(client_max_size=15 * 1024 * 1024)
     app.router.add_get("/", api_health_handler)
     app.router.add_get("/health", api_health_handler)
     app.router.add_post("/api/order", api_order_handler)
@@ -1978,6 +1986,12 @@ async def start_web_server():
     app.router.add_get("/api/subscribers", api_subscribers_handler)
     app.router.add_post("/api/pharmacy/register", api_pharmacy_register_handler)
     app.router.add_post("/api/family/sync", api_family_sync_handler)
+    app.router.add_get("/api/tg/status", api_tg_status_handler)
+    app.router.add_post("/api/tg/auth/start", api_tg_auth_start_handler)
+    app.router.add_post("/api/tg/auth/verify", api_tg_auth_verify_handler)
+    app.router.add_post("/api/tg/auth/logout", api_tg_auth_logout_handler)
+    app.router.add_post("/api/tg/messages/read", api_tg_read_messages_handler)
+    app.router.add_post("/api/tg/messages/send", api_tg_send_message_handler)
     app.router.add_post("/ai/consult", api_ai_consult_handler)
     app.router.add_post("/ai/vision", api_ai_vision_handler)
     app.router.add_post("/ai/tts", api_ai_tts_handler)
