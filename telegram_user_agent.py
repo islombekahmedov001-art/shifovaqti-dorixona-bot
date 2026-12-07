@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,6 +40,15 @@ logger = logging.getLogger("ShifoVaqtiTelegramUserAgent")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSIONS_FILE = os.path.join(BASE_DIR, "tg_user_sessions.json")
+SQLITE_DB_FILE = os.path.join(BASE_DIR, "shifo_cloud_state.db")
+
+
+def _db_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(SQLITE_DB_FILE, timeout=10)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS kv_store (namespace TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(namespace, k))"
+    )
+    return conn
 
 _lock = asyncio.Lock()
 _pending_clients: Dict[str, Dict[str, Any]] = {}
@@ -55,15 +65,24 @@ def _default_api_creds() -> Tuple[int, str]:
 
 
 def _load_sessions() -> Dict[str, Dict[str, Any]]:
+    merged: Dict[str, Dict[str, Any]] = {}
     if os.path.exists(SESSIONS_FILE):
         try:
             with open(SESSIONS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, dict):
-                    return data
+                    merged.update(data)
         except Exception as e:
             logger.error(f"tg_user_sessions.json o'qishda xatolik: {e}")
-    return {}
+    try:
+        with _db_conn() as conn:
+            for k, v in conn.execute("SELECT k, v FROM kv_store WHERE namespace='tg_sessions'").fetchall():
+                obj = json.loads(v)
+                if isinstance(obj, dict):
+                    merged[k] = obj
+    except Exception as e:
+        logger.error(f"SQLite sessiyalarini o'qishda xatolik: {e}")
+    return merged
 
 
 def _save_sessions(data: Dict[str, Dict[str, Any]]) -> None:
@@ -72,6 +91,18 @@ def _save_sessions(data: Dict[str, Dict[str, Any]]) -> None:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
         logger.error(f"tg_user_sessions.json saqlashda xatolik: {e}")
+    try:
+        import time
+        now = int(time.time())
+        with _db_conn() as conn:
+            for k, obj in data.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_store(namespace, k, v, updated_at) VALUES('tg_sessions', ?, ?, ?)",
+                    (str(k), json.dumps(obj, ensure_ascii=False), now),
+                )
+            conn.commit()
+    except Exception as e:
+        logger.error(f"SQLite sessiyasini saqlashda xatolik: {e}")
 
 
 def _resolve_creds(payload: Dict[str, Any], saved: Optional[Dict[str, Any]] = None) -> Tuple[int, str]:
@@ -572,3 +603,42 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
             await client.disconnect()
         except Exception:
             pass
+
+
+async def api_memory_sync_handler(request: web.Request) -> web.Response:
+    """Shaxsiy AI xotira (dadam/onam/uy/ish/sozlamalar) ni SQLite da saqlash va tiklash."""
+    import time
+    if request.method == "GET":
+        session_key = str(request.query.get("session_key") or "default").strip() or "default"
+        try:
+            with _db_conn() as conn:
+                row = conn.execute(
+                    "SELECT v FROM kv_store WHERE namespace='personal_memory' AND k=?",
+                    (session_key,),
+                ).fetchone()
+            facts = json.loads(row[0]) if row else {}
+            return web.json_response({"success": True, "facts": facts if isinstance(facts, dict) else {}})
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"success": False, "error": "INVALID_JSON"}, status=400)
+
+    session_key = str(payload.get("session_key") or "default").strip() or "default"
+    facts = payload.get("facts")
+    if not isinstance(facts, dict):
+        return web.json_response({"success": False, "error": "FACTS_DICT_REQUIRED"}, status=400)
+
+    try:
+        clean_facts = {str(k)[:120]: str(v)[:400] for k, v in facts.items() if str(k).strip() and str(v).strip()}
+        with _db_conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO kv_store(namespace, k, v, updated_at) VALUES('personal_memory', ?, ?, ?)",
+                (session_key, json.dumps(clean_facts, ensure_ascii=False), int(time.time())),
+            )
+            conn.commit()
+        return web.json_response({"success": True, "count": len(clean_facts), "facts": clean_facts})
+    except Exception as e:
+        return web.json_response({"success": False, "error": str(e)}, status=500)

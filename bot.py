@@ -1969,6 +1969,7 @@ async def start_web_server():
     from ai_proxy import api_ai_consult_handler, api_ai_tts_handler, api_ai_vision_handler
     from family_bot import api_family_sync_handler
     from telegram_user_agent import (
+        api_memory_sync_handler,
         api_tg_auth_logout_handler,
         api_tg_auth_start_handler,
         api_tg_auth_verify_handler,
@@ -1986,6 +1987,8 @@ async def start_web_server():
     app.router.add_get("/api/subscribers", api_subscribers_handler)
     app.router.add_post("/api/pharmacy/register", api_pharmacy_register_handler)
     app.router.add_post("/api/family/sync", api_family_sync_handler)
+    app.router.add_get("/api/memory/sync", api_memory_sync_handler)
+    app.router.add_post("/api/memory/sync", api_memory_sync_handler)
     app.router.add_get("/api/tg/status", api_tg_status_handler)
     app.router.add_post("/api/tg/auth/start", api_tg_auth_start_handler)
     app.router.add_post("/api/tg/auth/verify", api_tg_auth_verify_handler)
