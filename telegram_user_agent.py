@@ -7,10 +7,12 @@ Foydalanuvchi o'z Telegram raqamini bir marta kod bilan ulasa:
 
 import asyncio
 import base64
+import difflib
 import io
 import json
 import logging
 import os
+import re
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -94,22 +96,47 @@ def _resolve_creds(payload: Dict[str, Any], saved: Optional[Dict[str, Any]] = No
     return env_id, env_hash
 
 
+_CYR_TO_LAT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo",
+    "ж": "j", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "x", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sh",
+    "ъ": "", "ы": "i", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    "ў": "o", "қ": "q", "ғ": "g", "ҳ": "h",
+}
+
+
 def _normalize_text(s: str) -> str:
-    return (
-        (s or "")
-        .lower()
-        .replace("ʻ", "'")
-        .replace("ʼ", "'")
-        .replace("’", "'")
-        .strip()
-    )
+    lower = (s or "").lower()
+    trans = "".join(_CYR_TO_LAT.get(ch, ch) for ch in lower)
+    trans = trans.replace("ʻ", "").replace("ʼ", "").replace("’", "").replace("'", "").replace("`", "")
+    trans = re.sub(r"\s+", " ", trans).strip()
+    return trans
 
 
-async def _with_connected_client(session_key: str):
+async def _with_connected_client(
+    session_key: str,
+    fallback_session: str = "",
+    fallback_api_id: int = 0,
+    fallback_api_hash: str = "",
+):
     if TelegramClient is None or StringSession is None:
         return None, "TELETHON_NOT_INSTALLED"
     sessions = _load_sessions()
     entry = sessions.get(session_key)
+    if (not entry or not entry.get("session_string")) and fallback_session.strip():
+        env_id, env_hash = _default_api_creds()
+        use_id = fallback_api_id if fallback_api_id > 0 else env_id
+        use_hash = fallback_api_hash.strip() or env_hash
+        if use_id > 0 and use_hash:
+            entry = {
+                "session_string": fallback_session.strip(),
+                "api_id": use_id,
+                "api_hash": use_hash,
+            }
+            sessions[session_key] = entry
+            _save_sessions(sessions)
+
     if not entry or not entry.get("session_string"):
         return None, "NOT_AUTHORIZED"
     api_id, api_hash = _resolve_creds({}, entry)
@@ -268,6 +295,7 @@ async def api_tg_auth_verify_handler(request: web.Request) -> web.Response:
                 "authorized": True,
                 "name": sessions[session_key]["name"],
                 "username": sessions[session_key]["username"],
+                "session_string": session_str,
             })
         except Exception as e:
             logger.error(f"TG auth verify xatosi: {e}")
@@ -317,14 +345,21 @@ async def _find_dialog_entity(client: "TelegramClient", recipient: str, phone_hi
         if target_norm and (target_norm == title_norm or (uname_norm and target_norm == uname_norm)):
             return 100
         if target_norm and (target_norm in title_norm or (uname_norm and target_norm in uname_norm)):
-            return 80
-        words = [w for w in target_norm.split() if len(w) >= 3]
+            return 85
+        words = [w for w in target_norm.split() if len(w) >= 2]
         if words and all(w in title_norm for w in words):
-            return 70
+            return 78
+        if target_norm and title_norm:
+            sim = difflib.SequenceMatcher(None, target_norm, title_norm).ratio()
+            first_word = title_norm.split(" ", 1)[0]
+            sim_first = difflib.SequenceMatcher(None, target_norm, first_word).ratio()
+            best_sim = max(sim, sim_first)
+            if best_sim >= 0.72:
+                return int(50 + best_sim * 30)
         return 0
 
-    # 1. Oxirgi suhbatlar (Dialogs)
-    async for dialog in client.iter_dialogs(limit=120):
+    # 1. Oxirgi suhbatlar (Dialogs — kengaytirilgan 200 ta)
+    async for dialog in client.iter_dialogs(limit=200):
         title = str(dialog.name or "")
         username = getattr(dialog.entity, "username", "") or ""
         phone = getattr(dialog.entity, "phone", "") or ""
@@ -382,8 +417,11 @@ async def api_tg_read_messages_handler(request: web.Request) -> web.Response:
     query_name = str(payload.get("query_name") or "").strip()
     phone_hint = str(payload.get("phone_hint") or "").strip()
     limit = min(int(payload.get("limit") or 5), 10)
+    fb_sess = str(payload.get("session_string") or "").strip()
+    fb_id = int(str(payload.get("api_id") or 0).strip() or 0) if str(payload.get("api_id") or "").strip().isdigit() else 0
+    fb_hash = str(payload.get("api_hash") or "").strip()
 
-    client, err = await _with_connected_client(session_key)
+    client, err = await _with_connected_client(session_key, fb_sess, fb_id, fb_hash)
     if err or client is None:
         return web.json_response({"success": False, "needs_auth": True, "error": err}, status=401)
 
@@ -464,13 +502,16 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
     voice_note = bool(payload.get("voice_note", False))
     media_b64 = str(payload.get("media_base64") or "").strip()
     media_name = str(payload.get("media_name") or "shifo_fayl.bin").strip()
+    fb_sess = str(payload.get("session_string") or "").strip()
+    fb_id = int(str(payload.get("api_id") or 0).strip() or 0) if str(payload.get("api_id") or "").strip().isdigit() else 0
+    fb_hash = str(payload.get("api_hash") or "").strip()
 
     if not recipient and not phone_hint:
         return web.json_response({"success": False, "error": "RECIPIENT_REQUIRED"}, status=400)
     if not text and not media_b64:
         return web.json_response({"success": False, "error": "EMPTY_MESSAGE"}, status=400)
 
-    client, err = await _with_connected_client(session_key)
+    client, err = await _with_connected_client(session_key, fb_sess, fb_id, fb_hash)
     if err or client is None:
         return web.json_response({"success": False, "needs_auth": True, "error": err}, status=401)
 
