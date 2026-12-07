@@ -25,10 +25,13 @@ try:
     from telethon import TelegramClient
     from telethon.errors import SessionPasswordNeededError
     from telethon.sessions import StringSession
+    from telethon.tl.functions.contacts import GetContactsRequest, SearchRequest
 except Exception:
     TelegramClient = None
     SessionPasswordNeededError = Exception
     StringSession = None
+    GetContactsRequest = None
+    SearchRequest = None
 
 logger = logging.getLogger("ShifoVaqtiTelegramUserAgent")
 
@@ -283,55 +286,88 @@ async def api_tg_auth_logout_handler(request: web.Request) -> web.Response:
     return web.json_response({"success": True})
 
 
-async def _find_dialog_entity(client: "TelegramClient", recipient: str):
+async def _find_dialog_entity(client: "TelegramClient", recipient: str, phone_hint: str = ""):
     target_norm = _normalize_text(recipient)
-    if not target_norm:
+    digits_hint = "".join(c for c in (phone_hint or "") if c.isdigit())
+    digits_tail = digits_hint[-9:] if len(digits_hint) >= 9 else digits_hint
+
+    if not target_norm and not digits_tail:
         return None, ""
 
-    if target_norm.startswith("@") or target_norm.startswith("+"):
-        try:
-            ent = await client.get_entity(recipient.strip())
-            title = getattr(ent, "first_name", None) or getattr(ent, "title", None) or recipient
-            return ent, str(title)
-        except Exception:
-            pass
+    # 0. Telefon raqam yoki @username bo'yicha to'g'ridan-to'g'ri qidirish
+    for direct in [phone_hint.strip(), recipient.strip()]:
+        if direct and (direct.startswith("@") or direct.startswith("+") or direct.replace(" ", "").isdigit()):
+            try:
+                ent = await client.get_entity(direct)
+                title = getattr(ent, "first_name", None) or getattr(ent, "title", None) or direct
+                return ent, str(title)
+            except Exception:
+                pass
 
     best_entity = None
     best_title = ""
     best_score = 0
 
-    async for dialog in client.iter_dialogs(limit=60):
-        title = str(dialog.name or "")
+    def _score_candidate(title: str, username: str, phone: str) -> int:
         title_norm = _normalize_text(title)
-        username = _normalize_text(getattr(dialog.entity, "username", "") or "")
-        phone = str(getattr(dialog.entity, "phone", "") or "")
+        uname_norm = _normalize_text(username)
+        phone_digits = "".join(c for c in (phone or "") if c.isdigit())
+        if digits_tail and phone_digits and phone_digits.endswith(digits_tail):
+            return 110
+        if target_norm and (target_norm == title_norm or (uname_norm and target_norm == uname_norm)):
+            return 100
+        if target_norm and (target_norm in title_norm or (uname_norm and target_norm in uname_norm)):
+            return 80
+        words = [w for w in target_norm.split() if len(w) >= 3]
+        if words and all(w in title_norm for w in words):
+            return 70
+        return 0
 
-        score = 0
-        if target_norm == title_norm or (username and target_norm == username):
-            score = 100
-        elif target_norm in title_norm or (username and target_norm in username):
-            score = 75
-        elif phone and target_norm.lstrip("+") in phone:
-            score = 80
-        else:
-            words = [w for w in target_norm.split() if len(w) >= 3]
-            if words and all(w in title_norm for w in words):
-                score = 60
-
+    # 1. Oxirgi suhbatlar (Dialogs)
+    async for dialog in client.iter_dialogs(limit=120):
+        title = str(dialog.name or "")
+        username = getattr(dialog.entity, "username", "") or ""
+        phone = getattr(dialog.entity, "phone", "") or ""
+        score = _score_candidate(title, username, phone)
         if score > best_score:
             best_score = score
             best_entity = dialog.entity
             best_title = title
-            if score == 100:
-                break
+            if score >= 100:
+                return best_entity, best_title
 
-    if best_entity is None and (target_norm.isdigit() or (len(target_norm) >= 4 and " " not in target_norm)):
+    # 2. Telegram Kontaktlar ro'yxati (GetContactsRequest)
+    if GetContactsRequest is not None:
         try:
-            ent = await client.get_entity(recipient.strip())
-            title = getattr(ent, "first_name", None) or getattr(ent, "title", None) or recipient
-            return ent, str(title)
-        except Exception:
-            pass
+            res = await client(GetContactsRequest(hash=0))
+            for u in getattr(res, "users", []) or []:
+                full_name = f"{getattr(u, 'first_name', '') or ''} {getattr(u, 'last_name', '') or ''}".strip()
+                uname = getattr(u, "username", "") or ""
+                phone = getattr(u, "phone", "") or ""
+                score = _score_candidate(full_name, uname, phone)
+                if score > best_score:
+                    best_score = score
+                    best_entity = u
+                    best_title = full_name or uname or phone
+                    if score >= 100:
+                        return best_entity, best_title
+        except Exception as e:
+            logger.warning(f"GetContactsRequest xatosi: {e}")
+
+    # 3. Telegram global qidiruv (SearchRequest)
+    if best_entity is None and SearchRequest is not None and len(target_norm) >= 3:
+        try:
+            sres = await client(SearchRequest(q=recipient.strip(), limit=6))
+            for u in getattr(sres, "users", []) or []:
+                full_name = f"{getattr(u, 'first_name', '') or ''} {getattr(u, 'last_name', '') or ''}".strip()
+                uname = getattr(u, "username", "") or ""
+                score = _score_candidate(full_name, uname, getattr(u, "phone", "") or "")
+                if score > best_score:
+                    best_score = score
+                    best_entity = u
+                    best_title = full_name or uname
+        except Exception as e:
+            logger.warning(f"SearchRequest xatosi: {e}")
 
     return best_entity, best_title
 
@@ -344,6 +380,7 @@ async def api_tg_read_messages_handler(request: web.Request) -> web.Response:
 
     session_key = str(payload.get("session_key") or "default").strip() or "default"
     query_name = str(payload.get("query_name") or "").strip()
+    phone_hint = str(payload.get("phone_hint") or "").strip()
     limit = min(int(payload.get("limit") or 5), 10)
 
     client, err = await _with_connected_client(session_key)
@@ -352,8 +389,8 @@ async def api_tg_read_messages_handler(request: web.Request) -> web.Response:
 
     try:
         items: List[Dict[str, Any]] = []
-        if query_name:
-            entity, resolved_title = await _find_dialog_entity(client, query_name)
+        if query_name or phone_hint:
+            entity, resolved_title = await _find_dialog_entity(client, query_name, phone_hint)
             if entity is None:
                 return web.json_response({
                     "success": True,
@@ -422,12 +459,13 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
 
     session_key = str(payload.get("session_key") or "default").strip() or "default"
     recipient = str(payload.get("recipient") or "").strip()
+    phone_hint = str(payload.get("phone_hint") or "").strip()
     text = str(payload.get("text") or "").strip()
     voice_note = bool(payload.get("voice_note", False))
     media_b64 = str(payload.get("media_base64") or "").strip()
     media_name = str(payload.get("media_name") or "shifo_fayl.bin").strip()
 
-    if not recipient:
+    if not recipient and not phone_hint:
         return web.json_response({"success": False, "error": "RECIPIENT_REQUIRED"}, status=400)
     if not text and not media_b64:
         return web.json_response({"success": False, "error": "EMPTY_MESSAGE"}, status=400)
@@ -437,7 +475,7 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
         return web.json_response({"success": False, "needs_auth": True, "error": err}, status=401)
 
     try:
-        entity, resolved_title = await _find_dialog_entity(client, recipient)
+        entity, resolved_title = await _find_dialog_entity(client, recipient, phone_hint)
         if entity is None:
             return web.json_response({
                 "success": False,
