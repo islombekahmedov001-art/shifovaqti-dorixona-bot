@@ -28,13 +28,16 @@ try:
     from telethon import TelegramClient
     from telethon.errors import SessionPasswordNeededError
     from telethon.sessions import StringSession
-    from telethon.tl.functions.contacts import GetContactsRequest, SearchRequest
+    from telethon.tl.functions.contacts import GetContactsRequest, ImportContactsRequest, SearchRequest
+    from telethon.tl.types import InputPhoneContact
 except Exception:
     TelegramClient = None
     SessionPasswordNeededError = Exception
     StringSession = None
     GetContactsRequest = None
+    ImportContactsRequest = None
     SearchRequest = None
+    InputPhoneContact = None
 
 logger = logging.getLogger("ShifoVaqtiTelegramUserAgent")
 
@@ -345,62 +348,101 @@ async def api_tg_auth_logout_handler(request: web.Request) -> web.Response:
     return web.json_response({"success": True})
 
 
-async def _find_dialog_entity(client: "TelegramClient", recipient: str, phone_hint: str = ""):
+async def _find_dialog_candidates(
+    client: "TelegramClient",
+    recipient: str,
+    phone_hint: str = "",
+    selected_peer_id: str = "",
+    phone_candidates: Optional[List[str]] = None,
+) -> List[Tuple[int, Any, str, str]]:
+    """Returns list of (score, entity, title, username) sorted descending."""
+    sel = (selected_peer_id or "").strip()
+    if sel:
+        try:
+            pid = int(sel) if sel.lstrip("-").isdigit() else sel
+            ent = await client.get_entity(pid)
+            title = (
+                f"{getattr(ent, 'first_name', '') or ''} {getattr(ent, 'last_name', '') or ''}".strip()
+                or getattr(ent, "title", None)
+                or getattr(ent, "username", None)
+                or sel
+            )
+            return [(150, ent, str(title), getattr(ent, "username", "") or "")]
+        except Exception:
+            pass
+
     target_norm = _normalize_text(recipient)
-    digits_hint = "".join(c for c in (phone_hint or "") if c.isdigit())
-    digits_tail = digits_hint[-9:] if len(digits_hint) >= 9 else digits_hint
+    raw_digits_pool = [phone_hint.strip()] + [p.strip() for p in (phone_candidates or []) if p and p.strip()]
+    tail_set = set()
+    for ph in raw_digits_pool:
+        d = "".join(c for c in ph if c.isdigit())
+        if len(d) >= 9:
+            tail_set.add(d[-9:])
+        elif len(d) >= 7:
+            tail_set.add(d)
 
-    if not target_norm and not digits_tail:
-        return None, ""
+    if not target_norm and not tail_set:
+        return []
 
-    # 0. Telefon raqam yoki @username bo'yicha to'g'ridan-to'g'ri qidirish
-    for direct in [phone_hint.strip(), recipient.strip()]:
+    # 0. @username yoki to'g'ridan-to'g'ri raqam bo'lsa darhol topish
+    for direct in ([recipient.strip(), phone_hint.strip()] + raw_digits_pool):
         if direct and (direct.startswith("@") or direct.startswith("+") or direct.replace(" ", "").isdigit()):
             try:
                 ent = await client.get_entity(direct)
-                title = getattr(ent, "first_name", None) or getattr(ent, "title", None) or direct
-                return ent, str(title)
+                title = (
+                    f"{getattr(ent, 'first_name', '') or ''} {getattr(ent, 'last_name', '') or ''}".strip()
+                    or getattr(ent, "title", None)
+                    or direct
+                )
+                return [(140, ent, str(title), getattr(ent, "username", "") or "")]
             except Exception:
                 pass
-
-    best_entity = None
-    best_title = ""
-    best_score = 0
 
     def _score_candidate(title: str, username: str, phone: str) -> int:
         title_norm = _normalize_text(title)
         uname_norm = _normalize_text(username)
         phone_digits = "".join(c for c in (phone or "") if c.isdigit())
-        if digits_tail and phone_digits and phone_digits.endswith(digits_tail):
-            return 110
+        if tail_set and phone_digits and any(phone_digits.endswith(t) for t in tail_set):
+            return 110 if len(tail_set) == 1 else 96
         if target_norm and (target_norm == title_norm or (uname_norm and target_norm == uname_norm)):
             return 100
-        if target_norm and (target_norm in title_norm or (uname_norm and target_norm in uname_norm)):
-            return 85
-        words = [w for w in target_norm.split() if len(w) >= 2]
-        if words and all(w in title_norm for w in words):
-            return 78
         if target_norm and title_norm:
+            title_words = [w for w in title_norm.split() if len(w) >= 2]
+            query_words = [w for w in target_norm.split() if len(w) >= 2]
+            # Masalan "rustam" -> "rustam elektrik" yoki "рустам ака" boshidan mos kelishi
+            if query_words and all(any(tw == qw or tw.startswith(qw) for tw in title_words) for qw in query_words):
+                return 92
+            if target_norm in title_norm or (uname_norm and target_norm in uname_norm):
+                return 86
             sim = difflib.SequenceMatcher(None, target_norm, title_norm).ratio()
             first_word = title_norm.split(" ", 1)[0]
             sim_first = difflib.SequenceMatcher(None, target_norm, first_word).ratio()
             best_sim = max(sim, sim_first)
-            if best_sim >= 0.72:
-                return int(50 + best_sim * 30)
+            if best_sim >= 0.68:
+                return int(52 + best_sim * 32)
         return 0
 
-    # 1. Oxirgi suhbatlar (Dialogs — kengaytirilgan 200 ta)
-    async for dialog in client.iter_dialogs(limit=200):
+    candidates_by_id: Dict[int, Tuple[int, Any, str, str]] = {}
+
+    def _add_candidate(ent: Any, title: str, score: int) -> None:
+        if ent is None or score < 72:
+            return
+        eid = getattr(ent, "id", None)
+        if eid is None:
+            return
+        uname = getattr(ent, "username", "") or ""
+        clean_title = (title or uname or str(eid)).strip()
+        prev = candidates_by_id.get(eid)
+        if prev is None or score > prev[0]:
+            candidates_by_id[eid] = (score, ent, clean_title, uname)
+
+    # 1. Oxirgi suhbatlar (Dialogs — 250 ta)
+    async for dialog in client.iter_dialogs(limit=250):
         title = str(dialog.name or "")
         username = getattr(dialog.entity, "username", "") or ""
         phone = getattr(dialog.entity, "phone", "") or ""
         score = _score_candidate(title, username, phone)
-        if score > best_score:
-            best_score = score
-            best_entity = dialog.entity
-            best_title = title
-            if score >= 100:
-                return best_entity, best_title
+        _add_candidate(dialog.entity, title, score)
 
     # 2. Telegram Kontaktlar ro'yxati (GetContactsRequest)
     if GetContactsRequest is not None:
@@ -411,31 +453,52 @@ async def _find_dialog_entity(client: "TelegramClient", recipient: str, phone_hi
                 uname = getattr(u, "username", "") or ""
                 phone = getattr(u, "phone", "") or ""
                 score = _score_candidate(full_name, uname, phone)
-                if score > best_score:
-                    best_score = score
-                    best_entity = u
-                    best_title = full_name or uname or phone
-                    if score >= 100:
-                        return best_entity, best_title
+                _add_candidate(u, full_name or uname or phone, score)
         except Exception as e:
             logger.warning(f"GetContactsRequest xatosi: {e}")
 
-    # 3. Telegram global qidiruv (SearchRequest)
-    if best_entity is None and SearchRequest is not None and len(target_norm) >= 3:
+    # 3. Agar hali topilmagan bo'lsa, global qidiruv + raqamni vaqtincha import qilish
+    if not candidates_by_id and SearchRequest is not None and len(target_norm) >= 3:
         try:
-            sres = await client(SearchRequest(q=recipient.strip(), limit=6))
+            sres = await client(SearchRequest(q=recipient.strip(), limit=8))
             for u in getattr(sres, "users", []) or []:
                 full_name = f"{getattr(u, 'first_name', '') or ''} {getattr(u, 'last_name', '') or ''}".strip()
                 uname = getattr(u, "username", "") or ""
                 score = _score_candidate(full_name, uname, getattr(u, "phone", "") or "")
-                if score > best_score:
-                    best_score = score
-                    best_entity = u
-                    best_title = full_name or uname
+                _add_candidate(u, full_name or uname, score)
         except Exception as e:
             logger.warning(f"SearchRequest xatosi: {e}")
 
-    return best_entity, best_title
+    if not candidates_by_id and phone_hint.strip() and ImportContactsRequest is not None and InputPhoneContact is not None:
+        try:
+            ph = phone_hint.strip()
+            if not ph.startswith("+") and len("".join(c for c in ph if c.isdigit())) >= 9:
+                ph = "+" + "".join(c for c in ph if c.isdigit())
+            imp = await client(ImportContactsRequest([InputPhoneContact(client_id=0, phone=ph, first_name=recipient or ph, last_name="")]))
+            for u in getattr(imp, "users", []) or []:
+                full_name = f"{getattr(u, 'first_name', '') or ''} {getattr(u, 'last_name', '') or ''}".strip() or recipient or ph
+                _add_candidate(u, full_name, 105)
+        except Exception as e:
+            logger.warning(f"ImportContactsRequest xatosi: {e}")
+
+    if not candidates_by_id:
+        return []
+
+    ranked = sorted(candidates_by_id.values(), key=lambda x: x[0], reverse=True)
+    top_score = ranked[0][0]
+    if top_score >= 100:
+        exact_ones = [c for c in ranked if c[0] >= 100]
+        if len(exact_ones) == 1:
+            return [exact_ones[0]]
+        return exact_ones[:5]
+    return [c for c in ranked if c[0] >= max(72, top_score - 10)][:5]
+
+
+async def _find_dialog_entity(client: "TelegramClient", recipient: str, phone_hint: str = ""):
+    cands = await _find_dialog_candidates(client, recipient, phone_hint)
+    if not cands:
+        return None, ""
+    return cands[0][1], cands[0][2]
 
 
 async def api_tg_read_messages_handler(request: web.Request) -> web.Response:
@@ -529,6 +592,9 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
     session_key = str(payload.get("session_key") or "default").strip() or "default"
     recipient = str(payload.get("recipient") or "").strip()
     phone_hint = str(payload.get("phone_hint") or "").strip()
+    selected_peer_id = str(payload.get("selected_peer_id") or "").strip()
+    raw_phone_cands = payload.get("phone_candidates")
+    phone_candidates = [str(x).strip() for x in raw_phone_cands] if isinstance(raw_phone_cands, list) else []
     text = str(payload.get("text") or "").strip()
     voice_note = bool(payload.get("voice_note", False))
     media_b64 = str(payload.get("media_base64") or "").strip()
@@ -537,7 +603,7 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
     fb_id = int(str(payload.get("api_id") or 0).strip() or 0) if str(payload.get("api_id") or "").strip().isdigit() else 0
     fb_hash = str(payload.get("api_hash") or "").strip()
 
-    if not recipient and not phone_hint:
+    if not recipient and not phone_hint and not selected_peer_id:
         return web.json_response({"success": False, "error": "RECIPIENT_REQUIRED"}, status=400)
     if not text and not media_b64:
         return web.json_response({"success": False, "error": "EMPTY_MESSAGE"}, status=400)
@@ -547,13 +613,37 @@ async def api_tg_send_message_handler(request: web.Request) -> web.Response:
         return web.json_response({"success": False, "needs_auth": True, "error": err}, status=401)
 
     try:
-        entity, resolved_title = await _find_dialog_entity(client, recipient, phone_hint)
-        if entity is None:
+        candidates = await _find_dialog_candidates(
+            client,
+            recipient,
+            phone_hint=phone_hint,
+            selected_peer_id=selected_peer_id,
+            phone_candidates=phone_candidates,
+        )
+        if not candidates:
             return web.json_response({
                 "success": False,
                 "error": "RECIPIENT_NOT_FOUND",
                 "message": f"Telegramda '{recipient}' topilmadi.",
             }, status=404)
+
+        if len(candidates) > 1 and not selected_peer_id:
+            return web.json_response({
+                "success": False,
+                "multiple_matches": True,
+                "candidates": [
+                    {
+                        "id": str(getattr(c[1], "id", "")),
+                        "title": str(c[2]),
+                        "username": str(c[3]),
+                    }
+                    for c in candidates
+                ],
+                "message": f"Telegramda '{recipient}' bo'yicha bir nechta kontakt topildi.",
+            }, status=200)
+
+        entity = candidates[0][1]
+        resolved_title = candidates[0][2]
 
         if voice_note and text and edge_tts is not None:
             buf = bytearray()
