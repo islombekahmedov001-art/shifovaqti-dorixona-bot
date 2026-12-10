@@ -1955,18 +1955,24 @@ async def api_pharmacy_register_handler(request: web.Request):
 
 
 async def api_health_handler(request: web.Request):
-    from ai_proxy import is_ai_proxy_configured
+    from ai_proxy import is_ai_proxy_configured, is_groq_proxy_configured
 
     return web.json_response({
         "status": "ok",
-        "service": "ShifoVaqti Cloud Bot (Dorixona + Oila + Gemini AI Proxy)",
+        "service": "ShifoVaqti Cloud Bot (Dorixona + Oila + Multi-AI Proxy)",
         "ai_proxy_ready": is_ai_proxy_configured(),
+        "groq_proxy_ready": is_groq_proxy_configured(),
         "timestamp": datetime.now().isoformat(),
     })
 
 
 async def start_web_server():
-    from ai_proxy import api_ai_consult_handler, api_ai_tts_handler, api_ai_vision_handler
+    from ai_proxy import (
+        api_ai_consult_handler,
+        api_ai_stt_handler,
+        api_ai_tts_handler,
+        api_ai_vision_handler,
+    )
     from family_bot import api_family_sync_handler
     from telegram_user_agent import (
         api_memory_sync_handler,
@@ -1998,9 +2004,11 @@ async def start_web_server():
     app.router.add_post("/ai/consult", api_ai_consult_handler)
     app.router.add_post("/ai/vision", api_ai_vision_handler)
     app.router.add_post("/ai/tts", api_ai_tts_handler)
+    app.router.add_post("/ai/stt", api_ai_stt_handler)
     app.router.add_post("/api/ai/consult", api_ai_consult_handler)
     app.router.add_post("/api/ai/vision", api_ai_vision_handler)
     app.router.add_post("/api/ai/tts", api_ai_tts_handler)
+    app.router.add_post("/api/ai/stt", api_ai_stt_handler)
 
     runner = web.AppRunner(app)
     await runner.setup()
