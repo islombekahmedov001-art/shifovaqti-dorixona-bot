@@ -30,7 +30,7 @@ FALLBACK_MODEL = "gemini-flash-latest"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_LLM_MODEL = "llama-3.3-70b-versatile"
-GROQ_STT_MODEL = "whisper-large-v3-turbo"
+GROQ_STT_MODEL = "whisper-large-v3"
 
 DEFAULT_MADINA_VOICE = "uz-UZ-MadinaNeural"
 
